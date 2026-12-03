@@ -250,3 +250,56 @@ def test_distributed_gateway_opens_circuit_after_failures(monkeypatch):
         assert exc.value.status_code == 503
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("failure", ["policy", "timeout"])
+def test_gpt_image_25_edit_preserves_upstream_failure(tmp_path, failure):
+    from dataclasses import replace
+
+    import httpx
+
+    from app.ai.adapters.openai_images import OpenAIImagesExecutor
+
+    image = tmp_path / "reference.png"
+    image.write_bytes(b"reference image")
+    calls = []
+
+    async def api_key(_connection_id):
+        return "test"
+
+    async def resolve_file(_url):
+        return str(image)
+
+    def respond(request):
+        calls.append(request.url.path)
+        assert b"gpt-image-2.5" in request.read()
+        if failure == "timeout":
+            raise httpx.ReadTimeout("edit timed out", request=request)
+        return httpx.Response(400, json={"error": {"code": "content_policy_violation"}})
+
+    executor = OpenAIImagesExecutor(
+        endpoint=lambda connection, _setting, path: connection["base_url"] + path,
+        headers=lambda **_kwargs: {},
+        api_key=api_key,
+        resolve_file=resolve_file,
+        to_data_url=None,
+        content_type=lambda _path: "image/png",
+        is_cloudwise=lambda _connection: False,
+        unsupported=lambda _response: False,
+        wait_task=None,
+        client_factory=lambda **kwargs: httpx.AsyncClient(
+            transport=httpx.MockTransport(respond), **kwargs
+        ),
+        timeout=5,
+        long_timeout=10,
+    )
+    request = replace(_request(), model="gpt-image-2.5", reference_images=[{"url": "/reference.png"}])
+    expected = httpx.ReadTimeout if failure == "timeout" else httpx.HTTPStatusError
+    with pytest.raises(expected) as caught:
+        asyncio.run(executor.generate(request))
+
+    if failure == "policy":
+        assert caught.value.response.status_code == 400
+        assert caught.value.response.json()["error"]["code"] == "content_policy_violation"
+    assert len(calls) == 1
+    assert calls[0].endswith("/images/edits")

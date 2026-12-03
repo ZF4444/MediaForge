@@ -109,13 +109,13 @@ class OpenAIImagesExecutor:
                     try:
                         response = await post_edits(files)
                     except httpx.HTTPError:
+                        if is_gpt2:
+                            raise
                         response = None
                 finally:
                     for handle in opened:
                         handle.close()
-                if response is None or response.status_code >= 400:
-                    if is_gpt2:
-                        raise HTTPException(status_code=502, detail="GPT-Image-2 编辑接口调用失败")
+                if not is_gpt2 and (response is None or response.status_code >= 400):
                     payload = [await self._to_data_url(ref) for ref in image_refs[:4]]
                     body = OpenAIImageAdapter.generation_body(
                         model=model, prompt=request.prompt, size=request.size, quality=quality, image=payload
