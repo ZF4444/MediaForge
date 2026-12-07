@@ -2,7 +2,8 @@
 .agents/
 .kiro/
 .codex/
-.vscode/
+.vscode/*
+!/.vscode/launch.json
 .uv-cache/
 .venv-local/
 .pytest_cache/
@@ -10,6 +11,7 @@ skills-lock.json
 __pycache__/
 
 **/.env
+/config/dev/.env.debug
 **/.env.lock
 /assets/
 data/

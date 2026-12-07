@@ -1,0 +1,24 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "MediaForge",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/main.py",
+      "cwd": "${workspaceFolder}",
+      "envFile": "${workspaceFolder}/config/dev/.env.debug",
+      "env": {
+        "REDIS_SOCKET_TIMEOUT_SECONDS": "3600",
+        "LOAD_BOOTSTRAP_ENV": "false"
+      },
+      "console": "integratedTerminal",
+      "args": [
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "3000"
+      ]
+    }
+  ]
+}
