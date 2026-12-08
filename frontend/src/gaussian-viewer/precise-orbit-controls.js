@@ -93,6 +93,7 @@ export default class PreciseOrbitControls {
                 }
             };
             const onWheel = (e) => {
+                e.preventDefault();
                 const shift = this.keys['ShiftLeft'] || this.keys['ShiftRight'];
                 const speedMult = shift ? 0.1 : 1.0;
                 this.targetRadius += e.deltaY * 0.001 * this.targetRadius * this.zoomSpeed * speedMult;
@@ -104,7 +105,7 @@ export default class PreciseOrbitControls {
                 window.addEventListener('keyup', onKeyUp);
                 canvas.addEventListener('mousedown', onMouseDown);
                 canvas.addEventListener('mousemove', onMouseMove);
-                canvas.addEventListener('wheel', onWheel, { passive: true });
+                canvas.addEventListener('wheel', onWheel, { passive: false });
                 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
             }
 

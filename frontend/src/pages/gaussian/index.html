@@ -95,15 +95,22 @@
             <div class="grid grid-cols-1 md:grid-cols-2 gap-10 items-stretch">
                 <section class="flex flex-col space-y-6">
                     <h3 class="text-[9px] font-black uppercase tracking-[0.3em] text-gray-400">03. <span>Gaussian Viewer</span></h3>
-                    <div class="flex-1 w-full aspect-[4/3] bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
-                        <iframe id="viewerFrame" src="/static/gaussian-viewer.html?embed=1" title="Gaussian Viewer"></iframe>
+                    <div class="space-y-3">
+                        <ul aria-label="查看器操作说明" class="flex flex-wrap gap-x-4 gap-y-2 rounded-xl border border-gray-100 bg-white px-4 py-3 text-xs text-gray-600 shadow-sm">
+                            <li class="inline-flex items-center gap-1.5"><kbd class="rounded bg-gray-100 px-1.5 py-0.5 font-sans font-semibold text-gray-900">左键拖动</kbd> 调整镜头角度</li>
+                            <li class="inline-flex items-center gap-1.5"><kbd class="rounded bg-gray-100 px-1.5 py-0.5 font-sans font-semibold text-gray-900">右键拖动</kbd> 调整镜头位置</li>
+                            <li class="inline-flex items-center gap-1.5"><kbd class="rounded bg-gray-100 px-1.5 py-0.5 font-sans font-semibold text-gray-900">滚轮</kbd> 调整镜头远近</li>
+                        </ul>
+                        <div class="w-full aspect-[4/3] bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
+                            <iframe id="viewerFrame" src="/static/gaussian-viewer.html?embed=1" title="Gaussian Viewer"></iframe>
+                        </div>
                     </div>
                 </section>
 
                 <section class="space-y-6 flex flex-col">
                     <h3 class="text-[9px] font-black uppercase tracking-[0.3em] text-gray-400">04. <span>Result Preview</span></h3>
                     <div id="resultBox"
-                        class="result-frame relative aspect-[4/3] w-full flex items-center justify-center overflow-hidden group">
+                        class="result-frame relative aspect-[4/3] md:aspect-auto md:flex-1 md:min-h-0 w-full flex items-center justify-center overflow-hidden group">
                         <div id="emptyState" class="text-center space-y-4 opacity-20">
                             <i data-lucide="camera" class="w-12 h-12 mx-auto stroke-[1px]"></i>
                             <p class="text-[10px] font-black tracking-[0.5em] uppercase">Canvas Ready</p>
@@ -124,7 +131,7 @@
                         </div>
 
                         <img id="outputImg"
-                            class="hidden w-full h-full object-contain p-8 cursor-zoom-in transition-all duration-700 hover:scale-[1.02]"
+                            class="hidden absolute inset-0 w-full h-full object-contain p-8 cursor-zoom-in transition-all duration-700 hover:scale-[1.02]"
                             data-gaussian-action="zoom-image">
 
                         <a id="downloadBtn" href="#" download

@@ -34,7 +34,7 @@ const RunningHubClient = (function () {
         const params = targetParams(target);
         if (params.connection_id) fd.append('connection_id', params.connection_id);
         if (params.resource_id) fd.append('resource_id', params.resource_id);
-        const data = await apiJson('/api/runninghub/upload-asset-file', { method: 'POST', body: fd, allowErrorResponse: true });
+        const data = await apiJson('/api/runninghub/upload-asset-file', { method: 'POST', body: fd });
         if (data.success === false) {
             throw new Error(data.detail || 'RunningHub 上传失败');
         }
