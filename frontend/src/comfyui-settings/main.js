@@ -148,6 +148,7 @@ const workflowTitleInput = document.getElementById('workflowTitleInput');
 const subEl = document.getElementById('editorSub');
 const deleteBtn = document.getElementById('deleteBtn');
 const saveBtn = document.getElementById('saveBtn');
+const downloadJsonBtn = document.getElementById('downloadJsonBtn');
 const nodeListEl = document.getElementById('nodeList');
 const previewCard = document.getElementById('previewContent');
 const miniCanvasHost = document.getElementById('miniCanvasHost');
@@ -299,6 +300,7 @@ function renderEditor(){
     if(!currentWorkflow){
         if(deleteBtn) deleteBtn.style.display = 'none';
         saveBtn.style.display = 'none';
+        if(downloadJsonBtn) downloadJsonBtn.style.display = 'none';
         nodeListEl.innerHTML = '';
         document.getElementById('graphCard').style.display = 'none';
         document.getElementById('nodesToggle').style.display = 'none';
@@ -310,6 +312,7 @@ function renderEditor(){
     subEl.textContent = tf('comfy.nodeStats', {nodes:Object.keys(currentWorkflow).length, fields:currentConfig.fields.length});
     if(deleteBtn) deleteBtn.style.display = 'inline-flex';
     saveBtn.style.display = isEmbeddedMode ? 'none' : 'inline-flex';
+    if(downloadJsonBtn) downloadJsonBtn.style.display = 'inline-flex';
 
     renderGraph();
     renderWorkspaceView();
@@ -510,6 +513,29 @@ async function onSave(){
         if(isEmbeddedMode) throw new Error(e.message || tr('comfy.saveFailed'));
         alert(e.message || tr('comfy.saveFailed')); return false;
     }
+}
+
+function workflowDownloadFilename(){
+    // Stored names look like "custom/Sam3DBody.json"; the folder is an internal grouping, not part of the file name.
+    const base = String(selectedName || '').split('/').pop().replace(/\.json$/i, '');
+    const safe = (base || String(currentConfig?.title || '')).replace(/[\\/:*?"<>|]+/g, '_').trim();
+    return `${safe || 'comfyui-workflow'}.json`;
+}
+
+function onDownloadJson(){
+    if(!currentWorkflow) return false;
+    // currentWorkflow is the ComfyUI API-format graph exactly as stored; field configuration is not included.
+    const blob = new Blob([JSON.stringify(currentWorkflow, null, 2)], {type:'application/json;charset=utf-8'});
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = workflowDownloadFilename();
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+    setStatus(tr('comfy.downloadJsonDone'));
+    return true;
 }
 
 async function onDelete(){

@@ -43,7 +43,7 @@ const i18nFeatureFiles = [
   'i18n/canvas-features.js', 'i18n/comfyui-settings.js',
 ];
 const comfyUiActionExports = [
-  'closeImagePreview', 'closeNodePopup', 'openNodePopup', 'graphFit', 'graphZoom', 'onSave',
+  'closeImagePreview', 'closeNodePopup', 'openNodePopup', 'graphFit', 'graphZoom', 'onSave', 'onDownloadJson',
   'selectWorkflow', 'setWorkspaceMode', 'toggleNodeCard', 'toggleNodeList', 'updateWorkflowTitle',
   'addComfyInstance', 'removeComfyInstance', 'updateComfyInstance',
   'addMiniNode', 'onRun', 'openImagePreview', 'pickImage', 'pickMiniImage', 'removeMiniNode',
