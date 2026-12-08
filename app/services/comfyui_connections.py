@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from urllib.parse import urlsplit
 
 from app.ai.database_repository import DatabaseAIRepository
 from app.core.comfyui import normalize_comfyui_endpoint
@@ -13,10 +14,35 @@ from app.core.utils import now_ms
 def comfyui_endpoints() -> list[str]:
     connections = DatabaseAIRepository().connections()
     connections.sort(key=lambda item: not item.primary)
-    return list(dict.fromkeys(
-        normalize_comfyui_endpoint(item.base_url)
-        for item in connections if item.protocol == "comfyui" and item.enabled
-    ))
+    return list(
+        dict.fromkeys(
+            normalize_comfyui_endpoint(item.base_url)
+            for item in connections
+            if item.protocol == "comfyui" and item.enabled
+        )
+    )
+
+
+def default_comfyui_connection_id() -> str:
+    """Pick the ComfyUI connection for pages that call a fixed workflow outside the canvas.
+
+    Enabled connections only, primary first, then the repository's name/id order. The
+    workflow's own ``enabled`` flag only gates the canvas and is deliberately not consulted.
+    Returns "" when no enabled ComfyUI connection exists.
+    """
+    connections = [item for item in DatabaseAIRepository().connections() if item.protocol == "comfyui" and item.enabled]
+    connections.sort(key=lambda item: not item.primary)
+    return connections[0].id if connections else ""
+
+
+def comfyui_destinations() -> set[tuple[str, int]]:
+    """(host, port) pairs of enabled ComfyUI connections: the only egress the ComfyUI client allows."""
+    result: set[tuple[str, int]] = set()
+    for endpoint in comfyui_endpoints():
+        parsed = urlsplit(endpoint)
+        if parsed.hostname:
+            result.add((parsed.hostname.lower(), parsed.port or (443 if parsed.scheme == "https" else 80)))
+    return result
 
 
 def save_comfyui_endpoints(values: list[str]) -> list[str]:

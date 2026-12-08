@@ -12,8 +12,6 @@ from __future__ import annotations
 import ast
 import os
 
-import pytest
-
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MAIN_PY = os.path.join(ROOT, "main.py")
 
@@ -81,15 +79,15 @@ def test_main_py_has_no_synchronous_requests_calls_outside_thread_bridge():
     assert not violations, f"发现事件循环内直接调用同步 requests，应改为共享 httpx 客户端：{violations}"
 
 
-def test_upload_image_route_uses_shared_client(monkeypatch):
-    """/api/upload 应通过共享客户端发起请求，而不是每次新建连接或阻塞调用 requests。"""
+def test_upload_image_route_uses_comfyui_client(monkeypatch):
+    """/api/upload 应通过 ComfyUI 专用客户端发起请求，而不是每次新建连接或阻塞调用 requests。"""
     import asyncio
 
     import main as main_module
     from app.core import http_client
 
     async def scenario():
-        shared = await http_client.open_http_client()
+        shared = await http_client.open_comfyui_client()
         calls = []
 
         async def fake_post(url, **kwargs):
@@ -117,13 +115,13 @@ def test_upload_image_route_uses_shared_client(monkeypatch):
         assert result["files"] == [{"comfy_name": "uploaded.png"}]
         assert len(calls) == 1
         assert calls[0][0] == "http://127.0.0.1:8188/upload/image"
-        await http_client.close_http_client()
+        await http_client.close_comfyui_client()
 
     asyncio.run(scenario())
 
 
-def test_view_image_route_uses_shared_client_and_is_async(monkeypatch):
-    """/api/view 必须是 async def，并通过共享客户端而不是同步 requests 探测 ComfyUI 后端。"""
+def test_view_image_route_uses_comfyui_client_and_is_async(monkeypatch):
+    """/api/view 必须是 async def，并通过 ComfyUI 专用客户端而不是同步 requests 探测 ComfyUI 后端。"""
     import asyncio
     import inspect
 
@@ -133,7 +131,7 @@ def test_view_image_route_uses_shared_client_and_is_async(monkeypatch):
     assert inspect.iscoroutinefunction(main_module.view_image)
 
     async def scenario():
-        shared = await http_client.open_http_client()
+        shared = await http_client.open_comfyui_client()
         calls = []
 
         async def fake_get(url, **kwargs):
@@ -153,6 +151,6 @@ def test_view_image_route_uses_shared_client_and_is_async(monkeypatch):
         assert response.body == b"image-bytes"
         assert len(calls) == 1
         assert calls[0][0] == "http://127.0.0.1:8188/view"
-        await http_client.close_http_client()
+        await http_client.close_comfyui_client()
 
     asyncio.run(scenario())

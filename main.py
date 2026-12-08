@@ -225,10 +225,14 @@ from app.core.redis_client import RedisUnavailableError, close_redis_client, ope
 from app.core.metrics import render_metrics
 from app.core.storage_io import StorageIOOverloaded, refresh_storage_io_metrics, run_storage_io
 from app.core.http_client import (
+    close_comfyui_client,
     close_http_client,
-    get_http_client,
+    get_comfyui_client,
+    new_comfyui_http_client,
     new_outbound_http_client,
+    open_comfyui_client,
     open_http_client,
+    set_comfyui_destinations,
     shared_http_client,
 )
 from app.core.outbound import validate_external_http_url, validate_public_http_url
@@ -308,6 +312,8 @@ async def startup_event():
         await open_redis_client()
         manager.set_publisher(publish_websocket_event)
         app.state.http = await open_http_client()
+        set_comfyui_destinations(comfyui_destinations)
+        await open_comfyui_client()
         await run_storage_io(verify_storage_startup)
         # Business metadata is a separate schema layer above ``files``.  Keep
         # initialization in startup so new deployments and existing databases are
@@ -357,6 +363,7 @@ async def startup_event():
                 CANVAS_TASK_WORKER_TASK = asyncio.create_task(canvas_task_worker_loop())
         logger.info("application started", extra={"event": "application_started", "version": current_app_version()})
     except Exception:
+        await close_comfyui_client()
         await close_http_client()
         await close_redis_client()
         await close_database_pool()
@@ -418,6 +425,7 @@ async def shutdown_event():
         logger.exception(
             "final session last_seen flush failed", extra={"event": "session_last_seen_final_flush_failed"}
         )
+    await close_comfyui_client()
     await close_http_client()
     await close_redis_client()
     await close_database_pool()
@@ -556,7 +564,12 @@ RUNNINGHUB_DEFAULT_BASE_URL = "https://www.runninghub.cn"
 VOLCENGINE_DEFAULT_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"
 from app.config import VOLCENGINE_DEFAULT_PROJECT_NAME, VOLCENGINE_DEFAULT_REGION
 
-from app.services.comfyui_connections import comfyui_endpoints, save_comfyui_endpoints
+from app.services.comfyui_connections import (
+    comfyui_destinations,
+    comfyui_endpoints,
+    default_comfyui_connection_id,
+    save_comfyui_endpoints,
+)
 
 AI_BASE_URL = os.getenv("COMFLY_BASE_URL", "https://ai.comfly.chat").rstrip("/")
 AI_API_KEY = os.getenv("COMFLY_API_KEY", "")
@@ -1132,13 +1145,14 @@ def download_comfy_output(comfy_address, item, prefix="studio_"):
     try:
 
         async def fetch():
-            transport = ComfyUIAssetTransport(endpoint=comfyui_url, client=get_http_client())
-            return await transport.download(
-                comfy_address,
-                str(item["filename"]),
-                kind=str(item.get("type") or "output"),
-                subfolder=str(item.get("subfolder") or ""),
-            )
+            async with new_comfyui_http_client(timeout=30) as client:
+                transport = ComfyUIAssetTransport(endpoint=comfyui_url, client=client)
+                return await transport.download(
+                    comfy_address,
+                    str(item["filename"]),
+                    kind=str(item.get("type") or "output"),
+                    subfolder=str(item.get("subfolder") or ""),
+                )
 
         payload, content_type = asyncio.run(fetch())
         return store_generated_media_bytes(payload, filename, comfy_output_kind(item), content_type)
@@ -1159,10 +1173,11 @@ def download_comfy_output_by_name(
     filename = f"{prefix}{uuid.uuid4().hex[:10]}{ext}"
 
     async def fetch():
-        transport = ComfyUIAssetTransport(endpoint=comfyui_url, client=get_http_client())
-        return await transport.download(
-            comfy_address, str(comfy_filename or ""), kind=str(file_type or "output"), subfolder=str(subfolder or "")
-        )
+        async with new_comfyui_http_client(timeout=30) as client:
+            transport = ComfyUIAssetTransport(endpoint=comfyui_url, client=client)
+            return await transport.download(
+                comfy_address, str(comfy_filename or ""), kind=str(file_type or "output"), subfolder=str(subfolder or "")
+            )
 
     payload, content_type = asyncio.run(fetch())
     kind = "file"
@@ -1183,11 +1198,12 @@ def fetch_comfy_output_bytes_by_name(
     from app.ai.adapters.comfyui_assets import ComfyUIAssetTransport
 
     async def fetch():
-        transport = ComfyUIAssetTransport(endpoint=comfyui_url, client=get_http_client())
-        payload, _ = await transport.download(
-            comfy_address, str(comfy_filename or ""), kind=str(file_type or "output"), subfolder=str(subfolder or "")
-        )
-        return payload
+        async with new_comfyui_http_client(timeout=30) as client:
+            transport = ComfyUIAssetTransport(endpoint=comfyui_url, client=client)
+            payload, _ = await transport.download(
+                comfy_address, str(comfy_filename or ""), kind=str(file_type or "output"), subfolder=str(subfolder or "")
+            )
+            return payload
 
     return asyncio.run(fetch())
 
@@ -3319,7 +3335,7 @@ async def view_image(filename: str, type: str = "input", subfolder: str = ""):
     # 先按原逻辑去各 ComfyUI 后端找
     from app.ai.adapters.comfyui_assets import ComfyUIAssetTransport
 
-    transport = ComfyUIAssetTransport(endpoint=comfyui_url, client=get_http_client())
+    transport = ComfyUIAssetTransport(endpoint=comfyui_url, client=get_comfyui_client())
     for addr in await asyncio.to_thread(comfyui_endpoints):
         try:
             r = await transport.view(addr, filename, kind=type, subfolder=subfolder)
@@ -3350,7 +3366,7 @@ async def upload_image(files: List[UploadFile] = File(...)):
         content = await file.read()
         files_content.append((file, content))
 
-    transport = ComfyUIAssetTransport(endpoint=comfyui_url, client=get_http_client())
+    transport = ComfyUIAssetTransport(endpoint=comfyui_url, client=get_comfyui_client())
     for file, content in files_content:
         success_count = 0
         last_result = None
@@ -3423,6 +3439,12 @@ async def pose_studio_generate_fbx(file: UploadFile = File(...)):
     except Exception as exc:
         raise HTTPException(status_code=400, detail="无法读取图片") from exc
 
+    # The workflow's "enabled" switch only gates the canvas; this page calls it directly, so only an
+    # enabled ComfyUI connection is required. Resolve it before uploading anything.
+    comfy_connection_id = await asyncio.to_thread(default_comfyui_connection_id)
+    if not comfy_connection_id:
+        raise HTTPException(status_code=400, detail="没有已启用的 ComfyUI 连接，请先在 API 设置中添加并启用")
+
     original_name = file.filename or "pose-model.png"
     stem = sanitize_export_filename(os.path.splitext(original_name)[0], "pose-model")
     ext = os.path.splitext(original_name)[1].lower()
@@ -3435,7 +3457,7 @@ async def pose_studio_generate_fbx(file: UploadFile = File(...)):
     uploaded_image_name = comfy_image_name
     from app.ai.adapters.comfyui_assets import ComfyUIAssetTransport
 
-    transport = ComfyUIAssetTransport(endpoint=comfyui_url, client=get_http_client())
+    transport = ComfyUIAssetTransport(endpoint=comfyui_url, client=get_comfyui_client())
     for addr in await asyncio.to_thread(comfyui_endpoints):
         try:
             response = await transport.upload(
@@ -3473,6 +3495,7 @@ async def pose_studio_generate_fbx(file: UploadFile = File(...)):
     exported_fbx_name = f"mediaforge_sam3d_{uuid.uuid4().hex}.fbx"
     request_payload = GenerateRequest(
         prompt="",
+        connection_id=comfy_connection_id,
         workflow_json=workflow_json,
         params={
             image_node_id: {"image": uploaded_image_name},
@@ -3486,19 +3509,31 @@ async def pose_studio_generate_fbx(file: UploadFile = File(...)):
         raise HTTPException(status_code=502, detail=f"Sam3D-Body 工作流执行失败：{result.get('error')}")
 
     try:
-        fbx_content = fetch_comfy_output_bytes_by_name(
+        # fetch_comfy_output_bytes_by_name drives its own event loop with asyncio.run, which is
+        # illegal inside this running loop; run it in a worker thread.
+        fbx_content = await asyncio.to_thread(
+            fetch_comfy_output_bytes_by_name,
             result["backend"],
             exported_fbx_name,
             file_type="output",
         )
     except Exception as exc:
+        logger.exception(
+            "Pose Studio Sam3D FBX download failed",
+            extra={
+                "event": "sam3d_fbx_download_failed",
+                "provider": "comfyui",
+                "operation": "download",
+                "endpoint": result.get("backend"),
+            },
+        )
         raise HTTPException(
             status_code=502,
-            detail=f"Sam3D-Body 工作流未生成指定 FBX 文件：{exported_fbx_name}",
+            detail=f"Sam3D-Body 工作流未生成指定 FBX 文件：{exported_fbx_name}（{type(exc).__name__}: {exc}）",
         ) from exc
     if not fbx_content:
         raise HTTPException(status_code=502, detail="Sam3D-Body 工作流输出的 FBX 文件为空")
-    registered = register_uploaded_fbx_model(fbx_content, exported_fbx_name)
+    registered = await asyncio.to_thread(register_uploaded_fbx_model, fbx_content, exported_fbx_name)
     registered["workflow_result"] = {
         "workflow_json": result.get("workflow_json"),
         "prompt_id": result.get("prompt_id"),
@@ -8122,7 +8157,9 @@ def generate(req: GenerateRequest):
         from app.ai.adapters.comfyui_transport import ComfyUITransport
 
         async def post_json(url, payload):
-            async with shared_http_client(timeout=httpx.Timeout(connect=10, read=30, write=30, pool=10)) as client:
+            # generate() runs in a worker thread and drives its own event loop through asyncio.run,
+            # so it must not touch the process-wide client whose pool is bound to the main loop.
+            async with new_comfyui_http_client(timeout=httpx.Timeout(connect=10, read=30, write=30, pool=10)) as client:
                 response = await client.post(url, json=payload)
                 response.raise_for_status()
                 return response.json()

@@ -25,12 +25,15 @@ client.
 
 from __future__ import annotations
 
+import asyncio
 import os
+import socket
+from collections.abc import Callable, Iterable
 from types import TracebackType
 from typing import Any
 
-import httpx
 import httpcore
+import httpx
 from httpcore._backends.auto import AutoBackend
 
 from app.config import (
@@ -85,14 +88,77 @@ class _PinnedNetworkBackend(httpcore.AsyncNetworkBackend):
 class _PinnedAsyncHTTPTransport(httpx.AsyncHTTPTransport):
     """httpx transport backed by a DNS-pinning httpcore network backend."""
 
-    def __init__(self, *, limits: httpx.Limits) -> None:
+    def __init__(self, *, limits: httpx.Limits, network_backend: httpcore.AsyncNetworkBackend | None = None) -> None:
         super().__init__(limits=limits, trust_env=False)
         self._pool = httpcore.AsyncConnectionPool(
             max_connections=limits.max_connections,
             max_keepalive_connections=limits.max_keepalive_connections,
             keepalive_expiry=limits.keepalive_expiry,
-            network_backend=_PinnedNetworkBackend(),
+            network_backend=network_backend or _PinnedNetworkBackend(),
         )
+
+
+# ComfyUI servers normally live on a private network, so the public-address rule above cannot
+# apply to them. Instead the egress target must be one of the host:port pairs of enabled
+# ``comfyui`` connections. Those can only be edited with the API settings page permission.
+# The provider is injected at startup (core must not import the AI repository) and, when
+# absent, nothing is allowed.
+ComfyUIDestinations = Callable[[], Iterable[tuple[str, int]]]
+_COMFYUI_DESTINATIONS: ComfyUIDestinations | None = None
+_COMFYUI_CLIENT: httpx.AsyncClient | None = None
+
+
+def set_comfyui_destinations(provider: ComfyUIDestinations | None) -> None:
+    """Install the callable returning the (host, port) pairs ComfyUI clients may reach."""
+    global _COMFYUI_DESTINATIONS
+    _COMFYUI_DESTINATIONS = provider
+
+
+def _resolve_all_addresses(hostname: str, port: int) -> tuple[str, ...]:
+    try:
+        infos = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise OutboundAddressError("域名无法解析") from exc
+    addresses = tuple(sorted({item[4][0] for item in infos}))
+    if not addresses:
+        raise OutboundAddressError("域名无法解析")
+    return addresses
+
+
+class _ComfyUINetworkBackend(_PinnedNetworkBackend):
+    """Connect only to configured ComfyUI endpoints, pinned to the IP resolved for this socket.
+
+    Private addresses are allowed here, but only for a host:port the operator has configured;
+    any other destination (including other internal services) is refused.
+    """
+
+    def _lookup(self, host: str, port: int) -> tuple[str, ...]:
+        provider = _COMFYUI_DESTINATIONS
+        allowed = {(str(h).lower().rstrip("."), int(p)) for h, p in provider()} if provider else set()
+        if (str(host).lower().rstrip("."), int(port)) not in allowed:
+            raise OutboundAddressError("目标不是已启用的 ComfyUI 连接地址")
+        return _resolve_all_addresses(host, port)
+
+    async def connect_tcp(self, host: str, port: int, timeout=None, local_address=None, socket_options=None):
+        try:
+            # The allowlist is read from the database; keep that off the event loop.
+            addresses = await asyncio.to_thread(self._lookup, host, port)
+        except OutboundAddressError as exc:
+            raise httpcore.ConnectError(f"outbound destination rejected: {exc}") from exc
+        last_error = None
+        for address in addresses:
+            try:
+                return await self._delegate.connect_tcp(
+                    address,
+                    port,
+                    timeout=timeout,
+                    local_address=local_address,
+                    socket_options=socket_options,
+                )
+            except (httpcore.ConnectError, httpcore.ConnectTimeout) as exc:
+                last_error = exc
+        assert last_error is not None
+        raise last_error
 
 
 class HttpClientUnavailableError(RuntimeError):
@@ -281,3 +347,65 @@ async def close_http_client() -> None:
         return
     await client.aclose()
     logger.info("shared HTTP client closed", extra={"event": "http_client_closed"})
+
+
+async def open_comfyui_client() -> httpx.AsyncClient:
+    """Create the process-local ComfyUI client (allowlisted private destinations, IP pinned).
+
+    It ignores ``AI_OUTBOUND_PROXY``: the allowlist and pinning are enforced here, and ComfyUI
+    addresses are typically not reachable through a public egress proxy.
+    """
+    global _COMFYUI_CLIENT
+    if _COMFYUI_CLIENT is not None:
+        return _COMFYUI_CLIENT
+    limits = httpx.Limits(
+        max_connections=HTTP_CLIENT_MAX_CONNECTIONS,
+        max_keepalive_connections=HTTP_CLIENT_KEEPALIVE_CONNECTIONS,
+    )
+    _COMFYUI_CLIENT = httpx.AsyncClient(
+        timeout=httpx.Timeout(
+            connect=HTTP_CLIENT_TIMEOUT_CONNECT_SECONDS,
+            read=HTTP_CLIENT_TIMEOUT_READ_SECONDS,
+            write=HTTP_CLIENT_TIMEOUT_WRITE_SECONDS,
+            pool=HTTP_CLIENT_TIMEOUT_POOL_SECONDS,
+        ),
+        transport=_PinnedAsyncHTTPTransport(limits=limits, network_backend=_ComfyUINetworkBackend()),
+        follow_redirects=False,
+    )
+    logger.info("ComfyUI HTTP client opened", extra={"event": "comfyui_http_client_opened"})
+    return _COMFYUI_CLIENT
+
+
+def get_comfyui_client() -> httpx.AsyncClient:
+    client = _COMFYUI_CLIENT
+    if client is None:
+        raise HttpClientUnavailableError("ComfyUI HTTP 客户端尚未启动")
+    return client
+
+
+async def close_comfyui_client() -> None:
+    global _COMFYUI_CLIENT
+    client = _COMFYUI_CLIENT
+    _COMFYUI_CLIENT = None
+    if client is None:
+        return
+    await client.aclose()
+    logger.info("ComfyUI HTTP client closed", extra={"event": "comfyui_http_client_closed"})
+
+
+def new_comfyui_http_client(*, timeout: Any) -> httpx.AsyncClient:
+    """Throwaway ComfyUI client for synchronous helpers that call ``asyncio.run``.
+
+    ``generate()`` runs in a worker thread and drives its own event loop. httpx connection pools
+    hold locks bound to the loop that first used them, so the process-wide client cannot be
+    shared across loops. This client has the same allowlist and IP pinning and is closed by the
+    caller (``async with``).
+    """
+    return httpx.AsyncClient(
+        timeout=timeout,
+        transport=_PinnedAsyncHTTPTransport(
+            limits=httpx.Limits(max_connections=1, max_keepalive_connections=0),
+            network_backend=_ComfyUINetworkBackend(),
+        ),
+        follow_redirects=False,
+    )
