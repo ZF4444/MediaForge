@@ -106,6 +106,14 @@ class OpenAIImagesExecutor:
                             handle = open(path, "rb")
                             opened.append(handle)
                             files.append(("mask", (os.path.basename(path), handle, self._content_type(path))))
+                    if is_gpt2 and not any(name.startswith("image") for name, _ in files):
+                        # Without a single file httpx sends urlencoded instead of multipart and the
+                        # upstream fails with the opaque "multipart boundary not found". Reference URLs
+                        # must be stored /api/files/ URLs; fail here with an actionable message.
+                        raise HTTPException(
+                            status_code=400,
+                            detail="参考图无法读取：请先上传图片（需要 /api/files/ 地址，不支持 data: 地址或外部链接）",
+                        )
                     try:
                         response = await post_edits(files)
                     except httpx.HTTPError:

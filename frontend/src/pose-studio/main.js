@@ -1,6 +1,6 @@
 import { createIcons, icons } from 'lucide';
 import '@tailwindcss/browser';
-import { getAiConfiguration, uploadPoseFile, transferPose as requestPoseTransfer } from '../services/pose-studio.js';
+import { getAiResources, uploadPoseFile, uploadReferenceImage, transferPose as requestPoseTransfer } from '../services/pose-studio.js';
 import 'virtual:mediaforge-theme';
 import '../styles/fonts.css';
 import '../pages/pose-studio/page.css';
@@ -35,12 +35,11 @@ import '../pages/pose-studio/page.css';
         let poseImageRef = null;
         let poseImageRefUploadPromise = null;
         let poseUploadToken = 0;
-        let selectedProvider = 'comfly';
-        let selectedModel = 'gpt-image-2';
+        let selectedProvider = '';
+        let selectedModel = '';
         let aiConnections = [];
         let aiModelsByName = new Map();
-        let models = { gpt:'gpt-image-2', nano:'nano-banana-pro' };
-        let transferRatio = 'square';
+                let transferRatio = 'square';
         let transferResolution = '1k';
         const DEFAULT_TRANSFER_PROMPT = '将图1人物的姿势调整为图2的样式，保持图1人物一致性';
         const TRANSFER_SIZE_OPTIONS = {
@@ -110,20 +109,20 @@ import '../pages/pose-studio/page.css';
             return (list || []).map(item => String(item || '').trim()).filter(item => item && !seen.has(item) && seen.add(item));
         }
         function imageProviders(){
-            const list = (aiConnections || []).filter(p => p.enabled !== false && (
-                (p.image_models || []).length
-            )).filter(p => {
+            // No built-in fallback provider: when nothing is enabled the pickers stay empty
+            // instead of offering models the admin has turned off.
+            return (aiConnections || []).filter(p => (p.image_models || []).length).filter(p => {
                 const proto = String(p.protocol || '').toLowerCase();
                 const pid = String(p.id || '').toLowerCase();
                 return proto !== 'runninghub' && pid !== 'runninghub';
             });
-            return list.length ? list : [{ id:'comfly', name:'Comfly', image_models:[models.gpt, models.nano] }];
         }
         function providerById(id){
-            return imageProviders().find(p => p.id === id) || imageProviders()[0] || {};
+            const providers = imageProviders();
+            return providers.find(p => p.id === id) || providers[0] || {};
         }
         function providerModels(id){
-            return uniqueModels(providerById(id)?.image_models || [models.gpt]);
+            return uniqueModels(providerById(id)?.image_models || []);
         }
         function providerProtocol(id){
             const p = providerById(id) || {};
@@ -139,10 +138,10 @@ import '../pages/pose-studio/page.css';
             const modelSelect = document.getElementById('modelSelect');
             if(!providerSelect || !modelSelect) return;
             const providers = imageProviders();
-            if(!providers.some(p => p.id === selectedProvider)) selectedProvider = providers[0]?.id || 'comfly';
+            if(!providers.some(p => p.id === selectedProvider)) selectedProvider = providers[0]?.id || '';
             providerSelect.innerHTML = providers.map(p => `<option value="${escapeHtml(p.id)}" ${p.id === selectedProvider ? 'selected' : ''}>${escapeHtml(p.name || p.id)}</option>`).join('');
             const modelList = providerModels(selectedProvider);
-            if(!modelList.includes(selectedModel)) selectedModel = modelList[0] || models.gpt;
+            if(!modelList.includes(selectedModel)) selectedModel = modelList[0] || '';
             modelSelect.innerHTML = modelList.map(m => `<option value="${escapeHtml(m)}" ${m === selectedModel ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('');
             const badge = document.getElementById('providerModeBadge');
             if(badge){
@@ -154,15 +153,17 @@ import '../pages/pose-studio/page.css';
         }
         async function initModels(){
             try {
-                const cfg = await getAiConfiguration();
-                const imageModels = (cfg.models || []).filter(m => m.kind === 'image' && m.enabled !== false).map(m => m.upstream_model);
-                models.nano = imageModels.find(m => String(m).toLowerCase().includes('nano')) || 'nano-banana-pro';
-                models.gpt = imageModels.find(m => !String(m).toLowerCase().includes('nano')) || cfg.image_model || 'gpt-image-2';
+                // /api/ai/resources only returns enabled connections and models (like the canvas), so a
+                // disabled model can never be picked. It has no per-item "enabled" flag to filter on.
+                const cfg = await getAiResources();
+                const imageModels = (cfg.models || []).filter(m => m.kind === 'image');
                 aiConnections = (cfg.connections || []).map(c => ({...c, id:c.id, connection_id:c.id,
-                    image_models:(cfg.models || []).filter(m => m.connection_id === c.id && m.kind === 'image' && m.enabled !== false).map(m => m.upstream_model)}));
-                aiModelsByName = new Map((cfg.models || []).filter(m => m.kind === 'image' && m.enabled !== false).map(m => [`${m.connection_id}::${m.upstream_model}`, m]));
+                    image_models:uniqueModels(imageModels.filter(m => m.connection_id === c.id).map(m => m.upstream_model))}));
+                aiModelsByName = new Map(imageModels.map(m => [`${m.connection_id}::${m.upstream_model}`, m]));
             } catch(e) {
+                console.error(e);
                 aiConnections = [];
+                aiModelsByName = new Map();
             }
             renderProviderControls();
         }
@@ -202,22 +203,18 @@ import '../pages/pose-studio/page.css';
         } catch(e) {}
         document.addEventListener('visibilitychange', () => { if(!document.hidden) scheduleProviderRefresh(); });
 
-        function fileToDataUrl(file){
-            return new Promise((resolve, reject) => {
-                const reader = new FileReader();
-                reader.addEventListener('load', () => resolve(String(reader.result || '')));
-                reader.addEventListener('error', () => reject(reader.error || new Error('读取参考图失败')));
-                reader.readAsDataURL(file);
-            });
-        }
+        // The image-edit upstream takes multipart files and the backend can only read stored /api/files/
+        // URLs, so reference images are uploaded first; data: URLs would be silently dropped server-side.
         async function buildReferenceFromFile(file){
-            const url = await fileToDataUrl(file);
-            if(!url) throw new Error('参考图读取失败：未生成 data URL');
-            return { url, name:file.name || 'source.png', role:'' };
+            return uploadReferenceImage(file, file.name || 'source.png');
+        }
+        async function dataUrlToBlob(dataUrl){
+            if(!dataUrl || !String(dataUrl).startsWith('data:image/')) throw new Error('姿势图生成失败：无效的 data URL');
+            const response = await fetch(dataUrl);
+            return response.blob();
         }
         async function buildReferenceFromDataUrl(dataUrl, filename){
-            if(!dataUrl || !String(dataUrl).startsWith('data:image/')) throw new Error('姿势图生成失败：无效的 data URL');
-            return { url:dataUrl, name:filename, role:'' };
+            return uploadReferenceImage(await dataUrlToBlob(dataUrl), filename);
         }
         function queueInputReferenceUpload(file){
             const token = ++inputUploadToken;
