@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import re
 import urllib.parse
-from typing import Mapping, Any
+from typing import Any, Mapping
 
+from app.ai.aspect_ratio import aspect_value
 from app.ai.domain import ResolvedTarget
 from app.services.connection_secrets import get_connection_secret
 
-
-# Aspect ratios natively accepted by the Gemini / nano-banana image API.
+# Legacy pixel-only callers lack a model schema. Use common presets for them.
 # The upstream rejects any other value with a 400. Note it accepts the wide
 # 21:9 but NOT the tall 9:21, so a near-9:21 input under "source"/auto must
 # snap to the nearest supported ratio (9:16) rather than an unsupported 9:21.
@@ -33,8 +33,7 @@ _GEMINI_IMAGE_SIZE_AREA_2K_MAX = 8_000_000
 # nano-banana / Gemini natively accept a tier enum plus an aspect ratio. Map the
 # canvas resolution tokens and ratios straight through so a request does not
 # round-trip through pixel dimensions (which loses the intended tier).
-_GEMINI_RESOLUTION_TIERS = {"1k": "1K", "2k": "2K", "4k": "4K"}
-_GEMINI_SUPPORTED_ASPECTS = {aspect for *_, aspect in _GEMINI_IMAGE_RATIOS}
+_GEMINI_RESOLUTION_TIERS = {"1k": "1K", "2k": "2K", "4k": "4K", "8k": "8K"}
 
 
 def gemini_image_options_from_settings(resolution: str, ratio: str) -> dict[str, str] | None:
@@ -45,7 +44,7 @@ def gemini_image_options_from_settings(resolution: str, ratio: str) -> dict[str,
     """
     tier = _GEMINI_RESOLUTION_TIERS.get(str(resolution or "").strip().lower())
     aspect = str(ratio or "").strip()
-    if tier is None or aspect not in _GEMINI_SUPPORTED_ASPECTS:
+    if tier is None or aspect_value(aspect) is None:
         return None
     return {"aspectRatio": aspect, "imageSize": tier}
 
@@ -55,7 +54,7 @@ def gemini_image_options(size: str) -> dict[str, str]:
     raw = str(size or "").strip().upper()
     match = re.match(r"^\s*(\d+)\s*[Xx:]\s*(\d+)\s*$", str(size or ""))
     if not match:
-        return {"aspectRatio": "1:1", "imageSize": raw if raw in {"1K", "2K", "4K"} else "1K"}
+        return {"aspectRatio": "1:1", "imageSize": raw if raw in _GEMINI_RESOLUTION_TIERS.values() else "1K"}
     width, height = int(match.group(1)), int(match.group(2))
     ratio = width / max(1, height)
     _rw, _rh, aspect = min(_GEMINI_IMAGE_RATIOS, key=lambda item: abs(ratio - item[0] / item[1]))

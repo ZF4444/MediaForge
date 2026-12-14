@@ -30,7 +30,7 @@ def test_endpoint_matches_documented_url_for_any_base_url_form(model, suffix):
 def test_routing_only_matches_cloudwise_host_and_listed_models():
     assert is_cloudwise_gemini_image("https://api.cloudwise.ai/api/v1", "gemini-3-pro-image")
     assert is_cloudwise_gemini_image("https://api.cloudwise.ai", " Gemini-3.1-Flash-Image ")
-    # Other hosts keep the existing chat-compatible gemini/omnilojo path.
+    # Other hosts use the configured protocol.
     assert not is_cloudwise_gemini_image("https://ai.comfly.chat", "gemini-3-pro-image")
     assert not is_cloudwise_gemini_image("https://api.cloudwise.ai.evil.test", "gemini-3-pro-image")
     # Unlisted Cloudwise models (e.g. gpt-image-2) keep their own protocol.
@@ -229,3 +229,149 @@ def test_extract_image_takes_last_final_image_and_falls_back_to_draft():
     assert extract_image(two_finals)["value"] == "B"
     only_drafts = {"candidates": [{"content": {"parts": [_inline("D1", True), _inline("D2", True)]}}]}
     assert extract_image(only_drafts)["value"] == "D2"
+
+
+def test_model_opt_in_8k_canvas_requests():
+    from app.ai.adapters.openai import OpenAIImageAdapter
+    from app.services.ai_parameters import normalize_parameter_schema, validate_run_settings
+
+    field = {"id": "resolution", "options": ["1k", "2k", "4k", "8k"]}
+    schema = normalize_parameter_schema({"models": {"banana3": {"image": {"fields": [field]}}}})
+    provider = {"id": "p", "image_models": ["banana3", "other"], "parameter_schema": schema}
+
+    def validate(model):
+        return validate_run_settings(
+            kind="image",
+            provider_id="p",
+            model=model,
+            provider_loader=lambda: [provider],
+            settings={"resolution": "8k", "ratio": "16:9"},
+        )["values"]
+
+    with pytest.raises(ValueError, match="resolution"):
+        validate("other")
+    settings = validate("banana3")
+    size = main.canvas_image_size_from_settings(settings)
+    body = OpenAIImageAdapter.generation_body(model="banana3", prompt="test", size=size)
+    assert body["size"] == "7680x4320"
+
+    resolution, ratio = main.canvas_image_enum_from_settings(settings)
+    request = _request(resolution=resolution, ratio=ratio)
+    native = asyncio.run(_adapter(None).build_body(request))
+    assert native["generationConfig"]["imageConfig"] == {"aspectRatio": "16:9", "imageSize": "8K"}
+    assert main._gemini_image_config(request) == {"aspect_ratio": "16:9", "image_size": "8K"}
+
+
+@pytest.mark.parametrize(
+    "settings, expected",
+    [
+        ({"ratio": "source", "ratioMatched": "1:8"}, "1:8"),
+        ({"ratio": "custom", "customRatio": "16:9"}, "16:9"),
+    ],
+)
+def test_8k_preserves_tier_when_matching_aspect(settings, expected):
+    assert main.canvas_image_enum_from_settings({"resolution": "8k", **settings}) == ("8k", expected)
+
+
+@pytest.mark.parametrize(
+    "suffix,override,expected",
+    [
+        ("", "", "/v1beta/models/nano-banana-3:generateContent"),
+        ("/v1beta/", "", "/v1beta/models/nano-banana-3:generateContent"),
+        ("/api/v1", "/v1beta/chat/completions", "/api/v1beta/models/nano-banana-3:generateContent"),
+        ("", "/custom/models/{model}:generateContent", "/custom/models/nano-banana-3:generateContent"),
+    ],
+)
+def test_gemini_image_dispatch_uses_native_endpoint(monkeypatch, suffix, override, expected):
+    root = "https://gateway.example.test"
+    model = "nano-banana-3"
+    target = ResolvedTarget(
+        Connection("c1", "gemini", "Gemini", root + suffix, True),
+        ModelResource("m1", "c1", model, "image", "gemini"),
+    )
+
+    def handle(request):
+        assert str(request.url) == root + expected
+        assert request.headers["x-goog-api-key"] == "test-key"
+        body = json.loads(request.content)
+        assert "return_base64" not in body and "messages" not in body
+        assert body["contents"][0]["parts"] == [
+            {"text": "blue mug"},
+            {"inlineData": {"mimeType": "image/png", "data": "UkVG"}},
+        ]
+        assert body["generationConfig"]["imageConfig"] == {"aspectRatio": "16:9", "imageSize": "8K"}
+        part = {"inlineData": {"mimeType": "image/png", "data": "QUJD"}}
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [part]}}]})
+
+    @asynccontextmanager
+    async def client_factory(**kwargs):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            yield client
+
+    monkeypatch.setattr(main, "shared_http_client", client_factory)
+    monkeypatch.setattr(main, "reference_to_data_url", lambda ref, limit: ref["url"])
+    request = ImageGenerationRequest(
+        prompt="blue mug",
+        size="7680x4320",
+        quality="",
+        model=model,
+        reference_images=[{"url": "data:image/png;base64,UkVG"}],
+        connection={
+            **main.canonical_connection_view(target),
+            "api_key": "test-key",
+            "image_generation_endpoint": override,
+        },
+        target=target,
+        resolution="8k",
+        ratio="16:9",
+    )
+    image, _ = asyncio.run(main.IMAGE_ADAPTERS.dispatch(select_target_image_adapter(target), request))
+    assert image == {"type": "b64", "mime_type": "image/png", "value": "QUJD"}
+
+
+@pytest.mark.parametrize("format_name", ["markdown", "plain", "fileData"])
+def test_gemini_signed_image_link_reaches_storage(monkeypatch, format_name):
+    from app.core import media
+
+    url = "https://images.example.test/photo.jpg?key=a%2Fb&expires=1800&signature=" + "f" * 400
+    part = {
+        "markdown": {"text": f"生成完成\n![原图链接5小时有效]({url})\n请及时保存"},
+        "plain": {"text": url},
+        "fileData": {"fileData": {"fileUri": url, "mimeType": "image/jpeg"}},
+    }[format_name]
+
+    def generate(request):
+        parts = [_inline("DRAFT", True), part]
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": parts}}]})
+
+    def download(request):
+        assert str(request.url) == url
+        return httpx.Response(200, content=b"photo", headers={"Content-Type": "image/jpeg"})
+
+    @asynccontextmanager
+    async def client_factory(**kwargs):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(download)) as client:
+            yield client
+
+    def store(category, filename, payload, **kwargs):
+        assert filename.endswith(".jpg") and payload == b"photo"
+        return {"url": "/api/files/test"}
+
+    monkeypatch.setattr(media, "shared_http_client", client_factory)
+    monkeypatch.setattr(media, "validate_external_http_url", lambda value, label: value)
+    monkeypatch.setattr(media, "save_media_bytes", store)
+    image, _ = asyncio.run(_adapter(generate).generate(_request(model="nano-banana-3")))
+    assert image == {"type": "url", "value": url}
+    assert asyncio.run(media.save_ai_image_to_output(image)) == "/api/files/test"
+
+
+def test_gemini_prefers_inline_and_ignores_thought_links():
+    from app.ai.adapters.image_protocol import extract_image
+
+    link = {"text": "![photo](https://images.example.test/image.jpg)"}
+    parts = [_inline("FINAL"), link]
+    response = {"candidates": [{"content": {"parts": parts}}]}
+    assert extract_image(response)["value"] == "FINAL"
+    parts[:] = [{**link, "thought": True}, {"text": "See https://example.test/help"}]
+    with pytest.raises(HTTPException):
+        extract_image(response)

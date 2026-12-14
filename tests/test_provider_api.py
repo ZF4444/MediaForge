@@ -90,9 +90,9 @@ def test_transport_model_headers_normalize_runninghub_bearer_case():
     assert model_headers("bEaReR secret", "runninghub")["Authorization"] == "secret"
 
 
-def test_cloudwise_model_discovery_uses_documented_fixed_gpt_image_model():
+def test_cloudwise_model_discovery_lists_supported_image_models():
     result = asyncio.run(main.fetch_models_from_upstream("https://api.cloudwise.ai", "test-key", "openai"))
-    assert result["image_models"] == ["gpt-image-2"]
+    assert result["image_models"] == ["gpt-image-2", "gemini-3.1-flash-image", "gemini-3-pro-image"]
     assert result["chat_models"] == []
 
 

@@ -211,7 +211,13 @@ async function runApiGeneration(prompt, refs, runSettings=settings){
     if(!runSettings.connection_id || !runSettings.model_id) throw new Error(tr('smart.errNoApiModel'));
     // Keep the canvas contract intact. Provider-specific field mapping belongs
     // to the backend, where it is shared by direct runs and Agent executions.
-    const payload = {prompt, run_settings:canonicalRunSettings(runSettings), reference_images:imageRefsOnly(refs), connection_id:runSettings.connection_id, model_id:runSettings.model_id, resource_id:runSettings.resource_id || ''};
+    const images = imageRefsOnly(refs);
+    const requestSettings = canonicalRunSettings(runSettings);
+    if(requestSettings.ratio === 'source' && !requestSettings.sourceAspect && images.length){
+        const size = imageSizeForRatio(images[0]) || await readImageRefSize(images[0].url);
+        if(size) requestSettings.sourceAspect = `${size.w}:${size.h}`;
+    }
+    const payload = {prompt, run_settings:requestSettings, reference_images:images, connection_id:runSettings.connection_id, model_id:runSettings.model_id, resource_id:runSettings.resource_id || ''};
     const task = await canvasApiJson('/api/canvas-image-tasks', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});
     const taskIds = Array.isArray(task?.child_task_ids) && task.child_task_ids.length
         ? task.child_task_ids
@@ -298,6 +304,14 @@ function readVideoRefSize(url){
         video.src = url;
     });
 }
+function readImageRefSize(url){
+    return new Promise(resolve => {
+        const image = new Image();
+        image.onload = () => resolve({w:image.naturalWidth, h:image.naturalHeight});
+        image.onerror = () => resolve(null);
+        image.src = url;
+    });
+}
 async function resolveVideoSourceAspect(runSettings, refs){
     if(runSettings.videoAspect !== 'source') return runSettings.videoAspect;
     // The first image or video input decides the ratio; audio/file/text refs are skipped.
@@ -309,12 +323,7 @@ async function resolveVideoSourceAspect(runSettings, refs){
     if(!size && first.url){
         size = videos.has(first)
             ? await readVideoRefSize(first.url)
-            : await new Promise(resolve => {
-                const image = new Image();
-                image.onload = () => resolve({w:image.naturalWidth, h:image.naturalHeight});
-                image.onerror = () => resolve(null);
-                image.src = first.url;
-            });
+            : await readImageRefSize(first.url);
     }
     if(!size) return '9:16';
     // Resolve against this task's model, not the model currently open in the composer.
@@ -518,10 +527,12 @@ async function runCascadeStepIntoNode(sourceNode, targetNode, inputRefs, ctx=sma
     const runSettings = {...cloneSmartSettings(settings), ...cloneSmartSettings(smartSettingsForNode(requestNode) || {})};
     settings = runSettings;
     const outpaintSize = validOutpaintSize(requestNode);
-    applySourceRatioToSettings('', requestNode, runSettings);
     const incoming = (inputRefs || []).filter(img => img?.url);
     const selfRefs = sourceNode?.type === 'smart-loop' ? [] : selfReferenceImagesForNode(sourceNode, false, ctx).filter(img => img?.url);
     const sourceRefs = (incoming.length ? incoming : (selfRefs.length ? selfRefs : defaultReferenceImagesFor(requestNode, false, ctx))).filter(img => img?.url);
+    if(runSettings.ratio === 'source'){
+        applySourceRatioToSettings('', requestNode, runSettings, imageRefsOnly(incoming)[0]);
+    }
     const refsForRequest = sourceRefs.length ? sourceRefs : null;
     const request = buildPromptRequestForNode(
         requestNode,

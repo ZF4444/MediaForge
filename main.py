@@ -2769,32 +2769,6 @@ async def generate_openai_image(prompt, size, quality, model, reference_images=N
     )
 
 
-async def generate_gemini_image(prompt, size, model, reference_images=None, provider=None, resolution="", ratio=""):
-    """Generate an image through Gemini's OpenAI-compatible chat facade."""
-    from app.ai.adapters.omnilojo import OmnilojoImageAdapter
-
-    adapter = OmnilojoImageAdapter(
-        endpoint=lambda value: connection_endpoint_url(value, "image_generation_endpoint", "/v1beta/chat/completions"),
-        headers=lambda value, upstream_model: api_headers(connection=value, model=upstream_model),
-        resolve_reference=lambda reference: run_storage_io(reference_to_data_url, reference, 1536),
-        client_factory=shared_http_client,
-        image_options=_gemini_image_config,
-        timeout=httpx.Timeout(connect=20.0, read=1800.0, write=120.0, pool=HTTP_CLIENT_TIMEOUT_POOL_SECONDS),
-    )
-    return await adapter.generate(
-        ImageGenerationRequest(
-            prompt=prompt,
-            size=size,
-            quality="",
-            model=model,
-            reference_images=list(reference_images or []),
-            connection=provider or {},
-            resolution=resolution,
-            ratio=ratio,
-        )
-    )
-
-
 async def generate_volcengine_image(prompt, size, model, reference_images=None, provider=None):
     """Generate an image through Volcengine's OpenAI Images-compatible API."""
     return await generate_openai_image(
@@ -2852,19 +2826,6 @@ async def _image_adapter_omnilojo(request: ImageGenerationRequest):
 
 
 async def _image_adapter_gemini(request: ImageGenerationRequest):
-    return await generate_gemini_image(
-        request.prompt,
-        request.size,
-        request.model,
-        request.reference_images,
-        request.connection,
-        resolution=request.resolution,
-        ratio=request.ratio,
-    )
-
-
-async def _image_adapter_cloudwise_gemini(request: ImageGenerationRequest):
-    """Cloudwise gemini-3.1-flash-image / gemini-3-pro-image via native generateContent."""
     from app.ai.adapters.gemini_images import GeminiNativeImageAdapter
 
     adapter = GeminiNativeImageAdapter(
@@ -2904,7 +2865,7 @@ IMAGE_ADAPTERS = build_image_adapter_registry(
         "gemini": _image_adapter_gemini,
         "volcengine": _image_adapter_volcengine,
         "openai": _image_adapter_openai,
-        "cloudwise_gemini": _image_adapter_cloudwise_gemini,
+        "cloudwise_gemini": _image_adapter_gemini,
     }
 )
 
@@ -4722,20 +4683,20 @@ async def build_online_image_result(payload: OnlineImageRequest):
 
 
 CANVAS_IMAGE_SIZE_MAP = {
-    "1:1": {"1k": "1024x1024", "2k": "2048x2048", "4k": "2880x2880"},
-    "2:3": {"1k": "848x1264", "2k": "1696x2528", "4k": "2352x3520"},
-    "3:2": {"1k": "1264x848", "2k": "2528x1696", "4k": "3520x2352"},
-    "3:4": {"1k": "896x1200", "2k": "1792x2400", "4k": "2480x3312"},
-    "4:3": {"1k": "1200x896", "2k": "2400x1792", "4k": "3312x2480"},
-    "4:5": {"1k": "928x1152", "2k": "1856x2304", "4k": "2560x3200"},
-    "5:4": {"1k": "1152x928", "2k": "2304x1856", "4k": "3200x2560"},
-    "9:16": {"1k": "768x1376", "2k": "1536x2752", "4k": "2160x3840"},
-    "16:9": {"1k": "1376x768", "2k": "2752x1536", "4k": "3840x2160"},
-    "21:9": {"1k": "1584x672", "2k": "3168x1344", "4k": "3840x1648"},
-    "9:21": {"1k": "672x1584", "2k": "1344x3168", "4k": "1648x3840"},
+    "1:1": {"1k": "1024x1024", "2k": "2048x2048", "4k": "2880x2880", "8k": "5760x5760"},
+    "2:3": {"1k": "848x1264", "2k": "1696x2528", "4k": "2352x3520", "8k": "4704x7040"},
+    "3:2": {"1k": "1264x848", "2k": "2528x1696", "4k": "3520x2352", "8k": "7040x4704"},
+    "3:4": {"1k": "896x1200", "2k": "1792x2400", "4k": "2480x3312", "8k": "4960x6624"},
+    "4:3": {"1k": "1200x896", "2k": "2400x1792", "4k": "3312x2480", "8k": "6624x4960"},
+    "4:5": {"1k": "928x1152", "2k": "1856x2304", "4k": "2560x3200", "8k": "5120x6400"},
+    "5:4": {"1k": "1152x928", "2k": "2304x1856", "4k": "3200x2560", "8k": "6400x5120"},
+    "9:16": {"1k": "768x1376", "2k": "1536x2752", "4k": "2160x3840", "8k": "4320x7680"},
+    "16:9": {"1k": "1376x768", "2k": "2752x1536", "4k": "3840x2160", "8k": "7680x4320"},
+    "21:9": {"1k": "1584x672", "2k": "3168x1344", "4k": "3840x1648", "8k": "7680x3296"},
+    "9:21": {"1k": "672x1584", "2k": "1344x3168", "4k": "1648x3840", "8k": "3296x7680"},
 }
-CANVAS_IMAGE_LONG_SIDE = {"1k": 1024, "2k": 2048, "4k": 3840}
-CANVAS_IMAGE_PIXEL_LIMIT = {"1k": 2359296, "2k": 4194304, "4k": 8294400}
+CANVAS_IMAGE_LONG_SIDE = {"1k": 1024, "2k": 2048, "4k": 3840, "8k": 7680}
+CANVAS_IMAGE_PIXEL_LIMIT = {"1k": 2359296, "2k": 4194304, "4k": 8294400, "8k": 33177600}
 
 
 def _canvas_settings(payload) -> dict:
@@ -4768,14 +4729,17 @@ def canvas_image_enum_from_settings(settings: dict) -> tuple[str, str]:
 
     Gemini/Omnilojo accept a tier enum + aspect natively, so resolve ``source``
     to its matched standard ratio and pass the tokens straight through. Custom
-    sizes/ratios return ("", "") so the adapter falls back to the pixel size.
+    sizes/ratios normally fall back to pixels. For explicit 8K, infer only
+    the nearest supported aspect because pixel inference tops out at 4K.
     """
     resolution = _canvas_string(settings, "resolution", "1k").lower() or "1k"
     ratio = _canvas_string(settings, "ratio", "1:1") or "1:1"
-    if resolution == "custom" or ratio == "custom":
-        return "", ""
     if ratio == "source":
         ratio = _canvas_string(settings, "ratioMatched", "1:1") or "1:1"
+    if resolution == "8k" and not gemini_image_options_from_settings(resolution, ratio):
+        return resolution, gemini_image_options(canvas_image_size_from_settings(settings))["aspectRatio"]
+    if resolution == "custom" or ratio == "custom":
+        return "", ""
     return resolution, ratio
 
 
@@ -4786,8 +4750,10 @@ def canvas_image_size_from_settings(settings: dict) -> str:
         return _canvas_string(settings, "customSize") or "1024x1024"
     if ratio == "source":
         ratio = _canvas_string(settings, "ratioMatched", "1:1")
-    if ratio == "custom":
-        parts = re.split(r"[:xX*]", _canvas_string(settings, "customRatio"))
+    if ratio == "custom" or ratio not in CANVAS_IMAGE_SIZE_MAP:
+        # Model-specific proportions use the existing custom pixel calculation.
+        raw_ratio = _canvas_string(settings, "customRatio") if ratio == "custom" else ratio
+        parts = re.split(r"[:xX*]", raw_ratio)
         try:
             width_ratio, height_ratio = float(parts[0]), float(parts[1])
             aspect = width_ratio / height_ratio if width_ratio > 0 and height_ratio > 0 else 0
@@ -4826,7 +4792,9 @@ def normalize_canvas_image_request(payload: OnlineImageRequest) -> OnlineImageRe
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=f"画布图片参数不合法：{exc}") from exc
     values = resolved["values"]
-    updates: dict[str, Any] = {}
+    updates: dict[str, Any] = {
+        "run_settings": {**settings, "ratio": values["ratio"], "ratioMatched": values["ratioMatched"]}
+    }
     for field in resolved["fields"]:
         execution = field.get("execution") or {}
         target, transform = execution.get("target"), execution.get("transform")

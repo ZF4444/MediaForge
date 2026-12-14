@@ -548,3 +548,20 @@ describe('video aspect option labels', () => {
         expect(src).not.toContain("value === 'source' ? 'source' : canvasSchemaOptionLabel(aspectField, value)");
     });
 });
+
+describe('模型配置的原图比例候选项', () => {
+    it('同一张原图只匹配当前模型的数值比例', () => {
+        const { closestStandardRatioKey: match } = createGenerationSettingsSandbox();
+        expect(match(3500, 1000, ['source','custom','21:9','16:9'])).toBe('21:9');
+        expect(match(3500, 1000, ['1:1','4:1','8:1'])).toBe('4:1');
+        expect(match(3500, 1000, ['32:9','16:9'])).toBe('32:9');
+        expect(match(100, 800, ['source','1:4','1:8'])).toBe('1:8');
+        expect(match(100, 800, ['custom','source'])).toBe('');
+    });
+    it('保留原始宽高用于服务器按任务模型重新匹配', () => {
+        const { applySourceRatioToSettings } = createGenerationSettingsSandbox();
+        const target = {ratio:'source', ratioMatched:'1:1'};
+        applySourceRatioToSettings('', {}, target, {natural_w:3500, natural_h:1000});
+        expect(target.sourceAspect).toBe('3500:1000');
+    });
+});

@@ -1019,26 +1019,21 @@ function sourceRatioCandidateImageForNode(node){
     if(!refs.length) return null;
     return refs.find(img => imageSizeForRatio(img)) || refs[0];
 }
-// 标准比例表：与 SIZE_MAP / renderRatioControl 保持一致的 9 个预设档位。
-// 上游 Gemini 不接受竖幅 9:21，但此表保留 9:21 作为前端匹配/可选档位；
-// 真正发给 Gemini 上游时由后端 transport 层将 9:21 纠正为受支持的 9:16。
-const STANDARD_RATIO_CHOICES = [
-    ['1:1', 1, 1], ['2:3', 2, 3], ['3:2', 3, 2], ['3:4', 3, 4], ['4:3', 4, 3],
-    ['9:16', 9, 16], ['16:9', 16, 9], ['21:9', 21, 9], ['9:21', 9, 21]
-];
-// 直接用原图宽高比匹配最接近的标准比例档位（不经过任何分辨率相关的计算），
-// 避免比例匹配结果随所选分辨率（1K/2K/4K）漂移。
-function closestStandardRatioKey(width, height){
-    const w = Number(width) || 0, h = Number(height) || 0;
-    if(!w || !h) return '1:1';
-    const ratio = w / h;
-    let best = STANDARD_RATIO_CHOICES[0];
+function imageRatioOptionsForSettings(target){
+    const key = `image:${target.connection_id || ''}:${target.model_id || ''}:${target.resource_id || ''}`;
+    const schema = canvasParameterSchemaCache.get(key) || defaultCanvasParameterSchema('image');
+    return schema.fields?.find(field => field.id === 'ratio')?.options;
+}
+function closestStandardRatioKey(width, height, options=defaultCanvasParameterSchema('image').fields.find(field => field.id === 'ratio').options){
+    const ratio = width > 0 && height > 0 ? width / height : 1;
+    let best = '';
     let bestDiff = Infinity;
-    for(const item of STANDARD_RATIO_CHOICES){
-        const diff = Math.abs(ratio - item[1] / item[2]);
-        if(diff < bestDiff){ bestDiff = diff; best = item; }
+    for(const value of options){
+        if(!/^[1-9][0-9]{0,8}:[1-9][0-9]{0,8}$/.test(value)) continue;
+        const diff = Math.abs(ratio - parseRatioValue(value));
+        if(diff < bestDiff){ bestDiff = diff; best = value; }
     }
-    return best[0];
+    return best;
 }
 function reducedRatioForImage(img){
     const size = imageSizeForRatio(img);
@@ -1052,12 +1047,19 @@ function sourceImageRatioLabel(prefix=''){
     if(!ratio) return '';
     return `${ratio.w}:${ratio.h}`;
 }
-function applySourceRatioToSettings(prefix='', node=activeComposerNode() || selectedNode(), targetSettings=settings){
+function applySourceRatioToSettings(prefix='', node=activeComposerNode() || selectedNode(), targetSettings=settings, inputImage=null){
     const ratioKey = prefix ? `${prefix}Ratio` : 'ratio';
     if(targetSettings[ratioKey] !== 'source') return false;
-    const size = imageSizeForRatio(sourceRatioCandidateImageForNode(node));
+    const size = imageSizeForRatio(inputImage) || imageSizeForRatio(sourceRatioCandidateImageForNode(node));
+    if(!prefix){
+        // The server can re-match against the task model even before its schema is cached.
+        delete targetSettings.sourceAspect;
+        delete targetSettings.ratioMatched;
+        if(size) targetSettings.sourceAspect = `${size.w}:${size.h}`;
+    }
     if(!size) return false;
-    const matchedKey = closestStandardRatioKey(size.w, size.h);
+    const matchedKey = closestStandardRatioKey(size.w, size.h, prefix ? undefined : imageRatioOptionsForSettings(targetSettings));
+    if(!matchedKey) return false;
     const customKey = prefix ? `${prefix}CustomRatio` : 'customRatio';
     const wKey = prefix ? `${prefix}CustomRatioWidth` : 'customRatioWidth';
     const hKey = prefix ? `${prefix}CustomRatioHeight` : 'customRatioHeight';
@@ -1076,6 +1078,9 @@ function ratioIconClass(value){
     if(value === '9:16' || value === '9:21') return 'r-story';
     if(value === 'source') return 'r-source';
     if(value === 'custom') return 'r-custom';
+    const aspect = parseRatioValue(value);
+    if(aspect > 1) return 'r-wide';
+    if(aspect > 0 && aspect < 1) return 'r-story';
     return '';
 }
 function videoAspectIconClass(value){

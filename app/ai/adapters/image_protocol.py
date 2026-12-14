@@ -233,6 +233,22 @@ def extract_image_from_chat_response(data: dict[str, Any]) -> dict[str, str]:
     )
 
 
+def _gemini_link_image(part: dict[str, Any]) -> dict[str, str] | None:
+    """Keep signed URLs intact, including queries longer than the error preview."""
+    file_data = part.get("fileData") or part.get("file_data")
+    if isinstance(file_data, dict):
+        image = image_from_value(file_data.get("fileUri") or file_data.get("file_uri"))
+        if image:
+            return image
+    text = str(part.get("text") or "").strip()
+    match = re.search(r"!\[[^\]\n]*\]\(\s*<?(https?://[^\s<>)]*)>?\s*\)", text)
+    if match:
+        return image_from_value(match.group(1))
+    if re.fullmatch(r"https?://[^\s?#]+\.(?:png|jpe?g|webp|gif|avif)(?:[?#]\S*)?", text, re.I):
+        return image_from_value(text)
+    return None
+
+
 def _gemini_candidate_image(data: dict[str, Any]) -> dict[str, str] | None:
     """Pick the final image from a Gemini ``candidates`` payload.
 
@@ -242,6 +258,7 @@ def _gemini_candidate_image(data: dict[str, Any]) -> dict[str, str] | None:
     back to the last draft only when no final image exists.
     """
     final: dict[str, str] | None = None
+    linked: dict[str, str] | None = None
     draft: dict[str, str] | None = None
     for candidate in data.get("candidates") or []:
         content = candidate.get("content") or {} if isinstance(candidate, dict) else {}
@@ -251,6 +268,8 @@ def _gemini_candidate_image(data: dict[str, Any]) -> dict[str, str] | None:
                 continue
             inline = part.get("inlineData") or part.get("inline_data") or {}
             if not (isinstance(inline, dict) and inline.get("data")):
+                if part.get("thought") is not True:
+                    linked = _gemini_link_image(part) or linked
                 continue
             image = {
                 "type": "b64",
@@ -261,7 +280,7 @@ def _gemini_candidate_image(data: dict[str, Any]) -> dict[str, str] | None:
                 draft = image
             else:
                 final = image
-    return final or draft
+    return final or linked or draft
 
 
 def extract_image(data: dict[str, Any]) -> dict[str, str]:

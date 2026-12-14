@@ -1,17 +1,11 @@
-"""Native Gemini ``generateContent`` image adapter for Cloudwise.
-
-Cloudwise exposes ``gemini-3.1-flash-image`` and ``gemini-3-pro-image`` only
-through the Gemini-native endpoint
-``/api/v1beta/models/{model}:generateContent``; the chat-compatible facade used
-by :class:`OmnilojoImageAdapter` is not documented for them.
-"""
+"""Native Gemini generateContent image generation, including Cloudwise."""
 
 from __future__ import annotations
 
 import mimetypes
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import httpx
 from fastapi import HTTPException
@@ -21,20 +15,46 @@ from app.ai.adapters.image_protocol import (
     extract_image,
     gemini_failure_reason,
     gemini_usage,
+    is_cloudwise_gemini_image,
 )
 from app.ai.registry import ImageGenerationRequest
-from app.ai.transport import gemini_image_options, gemini_image_options_from_settings
+from app.ai.transport import endpoint_for_connection, gemini_image_options, gemini_image_options_from_settings
 
 # Documented limit: 14 reference images in total (objects + characters).
 MAX_REFERENCE_IMAGES = 14
 
 
-def _reference_part(url: str) -> dict[str, Any] | None:
+def _image_endpoint(connection: Mapping[str, Any], model: str) -> str:
+    base = str(connection.get("base_url") or "").strip().rstrip("/")
+    if not base:
+        raise ValueError("AI connection has no Base URL")
+    if is_cloudwise_gemini_image(base, model):
+        return cloudwise_gemini_image_url(base, model)
+    name = quote(model.strip().removeprefix("models/"), safe="")
+    if not name:
+        raise ValueError("Gemini image generation requires a model")
+    # A shared connection may have an OpenAI version suffix or a legacy chat override.
+    base = base.removesuffix("/v1")
+    override = str(connection.get("image_generation_endpoint") or "").strip()
+    if override.rstrip("/").endswith("/chat/completions"):
+        override = ""
+    return endpoint_for_connection(
+        {"base_url": base, "image_generation_endpoint": override.replace("{model}", name)},
+        "image_generation_endpoint",
+        f"/v1beta/models/{name}:generateContent",
+    )
+
+
+def _reference_part(url: str, *, cloudwise: bool) -> dict[str, Any] | None:
     """Convert a data URL or public URL into a Gemini ``parts`` entry."""
     if url.startswith("data:") and ";base64," in url:
         header, encoded = url.split(";base64,", 1)
         mime = header[len("data:") :] or "image/png"
-        return {"inline_data": {"mime_type": mime, "data": encoded}} if encoded else None
+        if not encoded:
+            return None
+        if cloudwise:
+            return {"inline_data": {"mime_type": mime, "data": encoded}}
+        return {"inlineData": {"mimeType": mime, "data": encoded}}
     if url.startswith(("http://", "https://")):
         mime = mimetypes.guess_type(urlsplit(url).path)[0] or "image/png"
         return {"fileData": {"mimeType": mime, "fileUri": url}}
@@ -66,27 +86,27 @@ class GeminiNativeImageAdapter:
         )
 
     async def build_body(self, request: ImageGenerationRequest) -> dict[str, Any]:
+        cloudwise = is_cloudwise_gemini_image(request.connection.get("base_url"), request.model)
         parts: list[dict[str, Any]] = [{"text": str(request.prompt or "").strip()}]
         for reference in [ref for ref in request.reference_images if ref.get("url")][:MAX_REFERENCE_IMAGES]:
-            part = _reference_part(str(await self._resolve_reference(reference) or ""))
+            part = _reference_part(str(await self._resolve_reference(reference) or ""), cloudwise=cloudwise)
             if part:
                 parts.append(part)
-        return {
+        body: dict[str, Any] = {
             "contents": [{"role": "user", "parts": parts}],
             "generationConfig": {
                 "responseModalities": ["TEXT", "IMAGE"],
                 "imageConfig": self.image_config(request),
             },
-            "return_base64": True,
         }
+        if cloudwise:
+            body["return_base64"] = True
+        return body
 
     async def generate(self, request: ImageGenerationRequest) -> tuple[dict[str, str], dict[str, Any]]:
         connection = request.connection
-        base_url = str(connection.get("base_url") or "").strip()
-        if not base_url:
-            raise ValueError("AI connection has no Base URL")
+        endpoint = _image_endpoint(connection, request.model)
         body = await self.build_body(request)
-        endpoint = cloudwise_gemini_image_url(base_url, request.model)
         async with self._client_factory(timeout=self._timeout) as client:
             response = await client.post(endpoint, headers=dict(self._headers(connection, request.model)), json=body)
             response.raise_for_status()

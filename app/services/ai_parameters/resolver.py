@@ -5,6 +5,8 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
+from app.ai.aspect_ratio import aspect_value
+
 IMAGE_RATIO_OPTIONS = [
     "1:1",
     "2:3",
@@ -250,6 +252,11 @@ def _validate_override(field: dict[str, Any], kind: str, label: str) -> dict[str
         if not isinstance(item["options"], list):
             raise ValueError(f"parameter_schema.{label}.{field_id}.options must be an array")
         allowed = set(system.get("options") or [])
+        if kind == "image" and field_id == "ratio":
+            allowed.update(value for value in item["options"] if aspect_value(value))
+        if kind == "image" and field_id == "resolution":
+            # Only models explicitly configured for 8K should offer it.
+            allowed.add("8k")
         if not allowed:
             raise ValueError(f"parameter_schema.{label}.{field_id} does not support options")
         if allowed and not set(item["options"]).issubset(allowed):
@@ -344,9 +351,28 @@ def _resolved_api_schema(
     fields = deepcopy(DEFAULT_API_PARAMETER_SCHEMAS[kind]["fields"])
     sources = ["system.default"]
     scope = (((provider or {}).get("parameter_schema") or {}).get("models") or {}).get(model, {}).get(kind, {})
-    if isinstance(scope, dict) and scope.get("fields"):
+    if not isinstance(scope, dict):
+        scope = {}
+    if scope.get("fields"):
         fields = _merge_fields(fields, scope["fields"])
         sources.append("provider.parameter_schema.models")
+    if kind == "image":
+        ratio = next(field for field in fields if field["id"] == "ratio")
+        matched = next(field for field in fields if field["id"] == "ratioMatched")
+        options = list(ratio.get("options") or IMAGE_RATIO_OPTIONS)
+        configured = any(f.get("id") == "ratio" and f.get("options") for f in scope.get("fields", []))
+        if not configured and (provider or {}).get("protocol") == "gemini":
+            options.remove("9:21")
+        if any(not aspect_value(value) and value not in ("source", "custom") for value in options):
+            raise ValueError("图片比例应为正整数宽:高")
+        presets = [value for value in options if aspect_value(value)]
+        if presets and "source" not in options:
+            options.append("source")
+        ratio["options"] = options
+        if ratio.get("default") not in options:
+            ratio["default"] = options[0]
+        matched["options"] = presets
+        matched["default"] = "1:1" if "1:1" in presets else next(iter(presets), "")
     return fields, sources
 
 
@@ -481,7 +507,7 @@ def capability_parameters(
             selected = {
                 "id": target.connection.id,
                 "name": target.connection.name,
-                "protocol": target.connection.protocol,
+                "protocol": target.protocol,
                 "enabled": target.connection.enabled,
                 f"{target.model.kind}_models": [model],
                 "model_aliases": {model: target.model.alias},
@@ -625,6 +651,17 @@ def validate_run_settings(
             settings.get(field["id"], field.get("default")),
             field.get("type"),
         )
+        if kind == "image" and field_id == "ratioMatched":
+            # Recompute from the original dimensions, even if a different model
+            # produced the cached match. Older clients only send ratioMatched.
+            value = field["default"]
+            if values.get("ratio") == "source":
+                presets = field["options"]
+                if not presets:
+                    raise ValueError("当前模型未配置可匹配的图片比例")
+                source = aspect_value(settings.get("sourceAspect")) or aspect_value(settings.get("ratioMatched"))
+                if source:
+                    value = min(presets, key=lambda token: abs(aspect_value(token) - source))
         if field_type in {"number", "slider"}:
             try:
                 value = float(value) if field.get("step") and float(field["step"]) < 1 else int(float(value))

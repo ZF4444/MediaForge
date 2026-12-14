@@ -56,7 +56,9 @@ def test_gemini_image_options_from_settings_passes_enums_directly():
     assert gemini_image_options_from_settings("4k", "1:1") == {"aspectRatio": "1:1", "imageSize": "4K"}
     # Unsupported/custom inputs return None so callers fall back to pixel size.
     assert gemini_image_options_from_settings("custom", "1:1") is None
-    assert gemini_image_options_from_settings("1k", "7:3") is None
+    assert gemini_image_options_from_settings("1k", "7:0") is None
+    # Model-specific options are validated by the schema, not a global allowlist.
+    assert gemini_image_options_from_settings("1k", "7:3") == {"aspectRatio": "7:3", "imageSize": "1K"}
 
 
 def test_gemini_image_options_classifies_tier_by_area_not_long_edge():
