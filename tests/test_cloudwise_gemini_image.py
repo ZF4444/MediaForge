@@ -231,6 +231,43 @@ def test_extract_image_takes_last_final_image_and_falls_back_to_draft():
     assert extract_image(only_drafts)["value"] == "D2"
 
 
+def test_canvas_gemini_preserves_all_final_images(monkeypatch):
+    from app.ai.database_repository import DatabaseAIRepository
+    from app.services import usage
+
+    model = "gemini-3-pro-image"
+    connection = Connection("c1", "openai", "Cloudwise", "https://api.cloudwise.ai", True)
+    target = ResolvedTarget(connection, ModelResource("m1", "c1", model, "image", "openai"))
+    payload = {
+        "candidates": [
+            {"content": {"parts": [_inline("DRAFT", True), _inline("A"), _inline("B")]}},
+            {"content": {"parts": [{"fileData": {"fileUri": "https://example.com/c.png"}}]}},
+        ],
+        "usageMetadata": {"promptTokenCount": 1},
+    }
+    adapter = _adapter(lambda request: httpx.Response(200, json=payload))
+    monkeypatch.setenv("AI_DISTRIBUTED_GOVERNANCE_ENABLED", "false")
+    monkeypatch.setattr(DatabaseAIRepository, "resolve_model", lambda *_args, **_kwargs: target)
+    monkeypatch.setattr(main, "connection_api_key", lambda *_args: "k")
+    monkeypatch.setitem(main.IMAGE_ADAPTERS._handlers, CLOUDWISE_GEMINI_ADAPTER, adapter.generate)
+    monkeypatch.setattr(main, "current_user_id", lambda: "u1")
+    monkeypatch.setattr(main, "GLOBAL_LOOP", None)
+    recorded = []
+    monkeypatch.setattr(usage, "record_openai_response_usage", lambda *args, **kwargs: recorded.append(args))
+
+    async def save(image, *, prefix):
+        return "/output/" + image["value"].rsplit("/", 1)[-1]
+
+    monkeypatch.setattr(main, "save_ai_image_to_output", save)
+    monkeypatch.setattr(main, "media_response_item", lambda url, *_args: {"url": url})
+    request = main.OnlineImageRequest(prompt="three images", model=model, source=main.CANVAS_REQUEST_SOURCE)
+    result = asyncio.run(main.build_online_image_result(request))
+
+    assert result["images"] == ["/output/A", "/output/B", "/output/c.png"]
+    assert [item["url"] for item in result["image_items"]] == result["images"]
+    assert len(recorded) == 1
+
+
 def test_model_opt_in_8k_canvas_requests():
     from app.ai.adapters.openai import OpenAIImageAdapter
     from app.services.ai_parameters import normalize_parameter_schema, validate_run_settings

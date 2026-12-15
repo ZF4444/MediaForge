@@ -2916,6 +2916,7 @@ async def generate_ai_image_target(
     user_id: str = "",
     resolution: str = "",
     ratio: str = "",
+    multiple_results: bool = False,
 ):
     """Execute image generation from an authoritative resolved target."""
     from app.ai.contracts import Actor, ImageCommand
@@ -2940,6 +2941,7 @@ async def generate_ai_image_target(
                 target=command.target,
                 resolution=command.resolution,
                 ratio=command.ratio,
+                multiple_results=multiple_results,
             ),
         )
 
@@ -4597,9 +4599,11 @@ async def build_online_image_result(payload: OnlineImageRequest):
             user_id=current_user_id(),
             resolution=enum_resolution,
             ratio=enum_ratio,
+            multiple_results=_is_canvas_sourced(payload),
         )
-        local_url = await save_ai_image_to_output(image_data, prefix="online_")
-        return local_url, raw_item
+        images = image_data if isinstance(image_data, list) else [image_data]
+        local_urls = [await save_ai_image_to_output(image, prefix="online_") for image in images]
+        return local_urls, raw_item
 
     try:
         generated = await asyncio.gather(*(generate_one() for _ in range(count)))
@@ -4611,7 +4615,12 @@ async def build_online_image_result(payload: OnlineImageRequest):
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail=f"请求上游生图接口失败：{exc}") from exc
 
-    media_items = [await run_storage_io(media_response_item, url, "", "image") for url, _raw in generated if url]
+    media_items = [
+        await run_storage_io(media_response_item, url, "", "image")
+        for urls, _raw in generated
+        for url in urls
+        if url
+    ]
     local_urls = [item["url"] for item in media_items if item.get("url")]
     raw = generated[0][1] if generated else {}
     if not local_urls:
@@ -4672,7 +4681,7 @@ async def build_online_image_result(payload: OnlineImageRequest):
                     {**raw_item, "local_request_id": f"image:{uuid.uuid4().hex}"},
                     operation="image_generation",
                 )
-                for _url, raw_item in generated
+                for _urls, raw_item in generated
             )
         )
     if not _is_canvas_sourced(payload):

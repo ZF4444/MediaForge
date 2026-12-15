@@ -12,6 +12,7 @@ from fastapi import HTTPException
 
 from app.ai.adapters.image_protocol import (
     cloudwise_gemini_image_url,
+    extract_gemini_images,
     extract_image,
     gemini_failure_reason,
     gemini_usage,
@@ -103,7 +104,7 @@ class GeminiNativeImageAdapter:
             body["return_base64"] = True
         return body
 
-    async def generate(self, request: ImageGenerationRequest) -> tuple[dict[str, str], dict[str, Any]]:
+    async def generate(self, request: ImageGenerationRequest) -> tuple[dict[str, str] | list[dict[str, str]], dict[str, Any]]:
         connection = request.connection
         endpoint = _image_endpoint(connection, request.model)
         body = await self.build_body(request)
@@ -112,7 +113,10 @@ class GeminiNativeImageAdapter:
             response.raise_for_status()
             data = response.json()
         try:
-            image = extract_image(data)
+            if request.multiple_results:
+                image = extract_gemini_images(data, multiple=True) or [extract_image(data)]
+            else:
+                image = extract_image(data)
         except HTTPException as exc:
             reason = gemini_failure_reason(data)
             raise HTTPException(

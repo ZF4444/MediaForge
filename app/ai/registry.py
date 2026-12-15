@@ -23,6 +23,7 @@ class ImageGenerationRequest:
     # protocols (OpenAI Images / gpt-image-2) keep using ``size``.
     resolution: str = ""
     ratio: str = ""
+    multiple_results: bool = False
 
     @property
     def connection_id(self) -> str:

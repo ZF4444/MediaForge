@@ -249,14 +249,9 @@ def _gemini_link_image(part: dict[str, Any]) -> dict[str, str] | None:
     return None
 
 
-def _gemini_candidate_image(data: dict[str, Any]) -> dict[str, str] | None:
-    """Pick the final image from a Gemini ``candidates`` payload.
-
-    Thinking-enabled image models (e.g. gemini-3-pro-image) interleave draft
-    images flagged ``"thought": true`` before the final image, which is the only
-    part at the requested resolution. Prefer the last non-thought image and fall
-    back to the last draft only when no final image exists.
-    """
+def extract_gemini_images(data: dict[str, Any], *, multiple: bool = False) -> list[dict[str, str]]:
+    """Collect final images in response order, falling back to the last draft."""
+    images: list[dict[str, str]] = []
     final: dict[str, str] | None = None
     linked: dict[str, str] | None = None
     draft: dict[str, str] | None = None
@@ -269,7 +264,10 @@ def _gemini_candidate_image(data: dict[str, Any]) -> dict[str, str] | None:
             inline = part.get("inlineData") or part.get("inline_data") or {}
             if not (isinstance(inline, dict) and inline.get("data")):
                 if part.get("thought") is not True:
-                    linked = _gemini_link_image(part) or linked
+                    image = _gemini_link_image(part)
+                    if image:
+                        linked = image
+                        images.append(image)
                 continue
             image = {
                 "type": "b64",
@@ -280,15 +278,19 @@ def _gemini_candidate_image(data: dict[str, Any]) -> dict[str, str] | None:
                 draft = image
             else:
                 final = image
-    return final or linked or draft
+                images.append(image)
+    if multiple and images:
+        return images
+    selected = final or linked or draft
+    return [selected] if selected else []
 
 
 def extract_image(data: dict[str, Any]) -> dict[str, str]:
     candidates = data.get("candidates") if isinstance(data, dict) else None
     if isinstance(candidates, list):
-        image = _gemini_candidate_image(data)
-        if image:
-            return image
+        images = extract_gemini_images(data)
+        if images:
+            return images[0]
     if isinstance(data.get("data"), dict) and isinstance(data["data"].get("result"), dict):
         data = data["data"]
     if isinstance(data.get("result"), dict):
