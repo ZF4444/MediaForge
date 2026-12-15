@@ -175,17 +175,24 @@ async function submitAndWait({ model, prompt, references, ratio, signal, onStatu
   if (!taskId) throw new Error('任务提交失败：服务端未返回任务编号');
   onStatus?.('queued');
   const task = await pollTask(taskId, signal, onStatus);
-  const item = task.result?.image_items?.[0];
-  const url = task.result?.images?.[0] || item?.url;
-  if (!url) throw new Error('生成完成但没有返回图片');
-  // Queue the server copy of the result right away; it is removed once the browser has its own copy.
-  const entry = item?.file_id ? resultEntry(taskId, item.file_id) : null;
-  if (entry) {
-    // Hold it until the caller confirms the browser has the image (see keepResult / dropHold).
-    heldKeys.add(entry.key);
-    await pending.add([entry]);
+  // A Gemini model can return several images for one request (layer generation asks for that);
+  // every one of them is kept in order.
+  const items = task.result?.image_items || [];
+  const urls = task.result?.images || [];
+  const images = Array.from({ length: Math.max(items.length, urls.length) }, (_, index) => {
+    const url = urls[index] || items[index]?.url;
+    const fileId = items[index]?.file_id;
+    return url ? { url, cleanup: fileId ? resultEntry(taskId, fileId) : null } : null;
+  }).filter(Boolean);
+  if (!images.length) throw new Error('生成完成但没有返回图片');
+  // Queue the server copies right away; each is removed once the browser has its own copy.
+  const entries = images.map(image => image.cleanup).filter(Boolean);
+  if (entries.length) {
+    // Held until the caller confirms the browser has the image (fetchResult / releaseResult).
+    entries.forEach(entry => heldKeys.add(entry.key));
+    await pending.add(entries);
   }
-  return { url, taskId, cleanup: entry };
+  return { url: images[0].url, taskId, cleanup: images[0].cleanup, images };
 }
 
 export async function fetchImageBlob(url, signal) {
@@ -206,7 +213,20 @@ export async function fetchResult(generated, decode, signal) {
   return value;
 }
 
+/** Every image of a task, in the order the model returned them. Each is released once decoded. */
+export async function fetchResults(generated, decode, signal) {
+  const values = [];
+  for (const [index, image] of (generated.images || [generated]).entries()) {
+    const value = await decode(await fetchImageBlob(image.url, signal), index);
+    if (image.cleanup) heldKeys.delete(image.cleanup.key);
+    values.push(value);
+  }
+  return values;
+}
+
 /** The caller gave up on a result (stopped, project replaced): release it so the sweep removes it. */
 export function releaseResult(generated) {
-  if (generated?.cleanup) heldKeys.delete(generated.cleanup.key);
+  for (const image of generated?.images || (generated ? [generated] : [])) {
+    if (image?.cleanup) heldKeys.delete(image.cleanup.key);
+  }
 }

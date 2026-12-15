@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  DEFAULT_LAYER_PROMPTS, DERIVED_LAYERS, LAYERS, LAYER_LABELS, PRESET_LAYERS, layeringPlan, loadPromptSettings, savePromptSettings, stackLayerPrompt,
+  DEFAULT_LAYER_PROMPTS, DERIVED_LAYERS, LAYERS, LAYER_LABELS, PRESET_LAYERS, layerGenerationPlan, layerGenerationPrompt, layeringPlan, loadPromptSettings, savePromptSettings,
+  stackLayerPrompt,
 } from '../src/map-stitch/layers.js';
 
 const src = file => readFileSync(resolve(process.cwd(), 'src', file), 'utf8');
@@ -29,25 +30,41 @@ describe('map layers', () => {
     expect(DEFAULT_LAYER_PROMPTS.other2).toBe('');
   });
 
-  it('generate one layer per request and never another layer', () => {
-    const body = fn('generateLayer');
+  it('are generated together by one 分层生成 request: 地表、蒙版 and the 其他层 with a prompt', () => {
+    expect(layerGenerationPlan(DEFAULT_LAYER_PROMPTS).map(item => item.layer)).toEqual(['surface', 'object']);
+    const plan = layerGenerationPlan({ ...DEFAULT_LAYER_PROMPTS, surface: '', other2: '旗帜' });
+    expect(plan.map(item => item.layer)).toEqual(['surface', 'object', 'other2']);
+    expect(plan[0].prompt).toBe(DEFAULT_LAYER_PROMPTS.surface);
+    const prompt = layerGenerationPrompt(plan);
+    expect(prompt.split('\n')[0]).toBe('地图分层。以参考地图为基础，按下面顺序分别返回 3 张独立图片，每张只包含指定图层。');
+    expect(prompt).toContain('3. 其他层2：旗帜');
+    const body = fn('generateLayers');
     expect(body.match(/trackedGenerate\(/g)).toHaveLength(1);
-    expect(body).toContain('const prompt = String(prompts.layers[layer] || \'\').trim()');
-    expect(body.slice(20)).not.toMatch(/generateLayer\(|ensure\(/);
-    expect(body).toContain('setLayerImage(layer, key, entry)');
+    expect(body).toContain('if (count !== plan.length) throw');
+    expect(body).toContain('plan.forEach((item, index) => setLayerImage(item.layer, key, entries[index]))');
+    expect(main).not.toMatch(/function generateLayer\(|tile-generate-layer'/);
   });
 
   it('show upload, download, generate and unload for the current layer on a tile', () => {
     const body = fn('layerButtons');
-    for (const action of ['tile-upload', 'tile-layer-download', 'tile-generate-layer', 'tile-layer-remove']) expect(body).toContain(`'${action}'`);
-    expect(body).toContain('!prompt');
+    for (const action of ['tile-upload', 'tile-layer-download', 'tile-generate-layers', 'tile-layer-remove']) expect(body).toContain(`'${action}'`);
+    expect(body).toContain("'分层生成'");
     expect(main).toMatch(/case 'tile-upload': pendingUpload = \{ key, layer: state\.activeLayer \}/);
   });
 
-  it('stack every layer bottom to top when 叠加显示 is on', () => {
+  it('stack 叠加显示 by layer across the whole map, as on the original page', () => {
     expect(fn('renderLayerTabs')).toContain('data-ms-action="toggle-overlay"');
-    expect(main).toMatch(/if \(state\.overlay\) \{[\s\S]*LAYERS\.map\(layer =>/);
     expect(main).toContain("case 'toggle-overlay': state.overlay = !state.overlay; render(); break;");
+    const body = fn('overlayHtml');
+    // One container per layer, bottom to top; each holds that layer of every tile.
+    expect(body).toMatch(/const layers = LAYERS\.map\(layer => \{\s*const items = tiles\.map/);
+    expect(body).toContain('state.hiddenTiles[key]');
+    expect(body).toContain('featheredUrl(key, item, rect, feather, layer)');
+    expect(main).toContain('const parts = state.overlay ? [overlayHtml(info)] : [];');
+    // Tiles draw no image of their own while the preview is shown.
+    expect(main).toContain('if (entry && !state.overlay) {');
+    const css = src('pages/map-stitch/page.css');
+    expect(css).toMatch(/\.ms-overlay, \.ms-overlay-layer \{[^}]*pointer-events:none/);
   });
 });
 
@@ -107,5 +124,15 @@ describe('custom layering', () => {
     expect(fn('applyLayering')).toContain('setLayerImage(item.destination, layering.key, item.entry)');
     expect(fn('runLayering')).not.toContain('setLayerImage');
     expect(main).toContain("$('layeringDialog').addEventListener('close', () => { layering.controller?.abort(); discardLayeringResults(); });");
+  });
+});
+
+describe('several images in one task', () => {
+  it('keeps every image of the task, each with its own cleanup entry', () => {
+    const gen = readFileSync(resolve(process.cwd(), 'src', 'map-stitch/generation.js'), 'utf8');
+    expect(gen).toContain('const items = task.result?.image_items || [];');
+    expect(gen).toContain('fileId ? resultEntry(taskId, fileId) : null');
+    expect(gen).toMatch(/export async function fetchResults\(/);
+    expect(gen).toMatch(/export function releaseResult\(generated\) \{\s*for \(const image of generated\?\.images/);
   });
 });

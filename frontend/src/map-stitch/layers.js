@@ -18,6 +18,25 @@ export const DEFAULT_LAYER_PROMPTS = {
   other2: '',
 };
 
+/**
+ * The layers one 「分层生成」 request asks for: 地表层 and 蒙版层 always (an empty prompt falls back
+ * to the default), 其他层 only when they have a prompt.
+ */
+export function layerGenerationPlan(layerPrompts) {
+  return DERIVED_LAYERS
+    .map(layer => ({ layer, label: LAYER_LABELS[layer], prompt: String(layerPrompts[layer] || '').trim() || DEFAULT_LAYER_PROMPTS[layer] }))
+    .filter(item => item.prompt);
+}
+
+/** One request, several images: the original page's layer prompt (kp), in plan order. */
+export function layerGenerationPrompt(plan) {
+  return [
+    `地图分层。以参考地图为基础，按下面顺序分别返回 ${plan.length} 张独立图片，每张只包含指定图层。`,
+    ...plan.map((item, index) => `${index + 1}. ${item.label}：${item.prompt}`),
+    '每张使用与原图相同的整幅画布，保持视角、比例、画风和像素坐标，使图层可以与原图对齐。补齐地面层被物件遮挡的连续纹理，地面层上方各层的空白区域用透明背景。每个物件只出现在对应层级，分别返回图片，不要拼图或添加文字和边框。',
+  ].join('\n');
+}
+
 // ------------------------------------------------------------------ custom layering presets
 export const LAYERING_PRESETS = [
   { value: 'default', label: '默认' },

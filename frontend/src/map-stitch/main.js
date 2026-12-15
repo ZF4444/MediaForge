@@ -15,11 +15,11 @@ import { layeredPsdBlob } from './psd.js';
 import { createZip } from './zip.js';
 import { cache, packProject, unpackProject } from './project.js';
 import {
-  CUSTOM_LAYER_COUNT, DEFAULT_LAYER_PROMPTS, DERIVED_LAYERS, LAYERING_PRESETS, LAYERS, LAYER_LABELS, LAYER_SHORT, PRESET_HINTS, PRESET_LAYERS, layeringPlan, loadPromptSettings, savePromptSettings,
+  CUSTOM_LAYER_COUNT, DEFAULT_LAYER_PROMPTS, DERIVED_LAYERS, LAYERING_PRESETS, LAYERS, LAYER_LABELS, LAYER_SHORT, PRESET_HINTS, PRESET_LAYERS, layerGenerationPlan, layerGenerationPrompt, layeringPlan, loadPromptSettings, savePromptSettings,
 } from './layers.js';
 import {
   ASPECT_RATIOS, DEFAULT_RATIO, EXPAND_PROMPT, GenerationAborted, MAX_ART_STYLE_LENGTH, MAX_STYLE_REFERENCES, PERSPECTIVES, aspectOf, basePrompt, expandPrompt, fetchResult,
-  generateImage, loadImageModels, releaseReferences, releaseResult, tilePrompt, uploadReference,
+  fetchResults, generateImage, loadImageModels, releaseReferences, releaseResult, tilePrompt, uploadReference,
 } from './generation.js';
 import { flush as flushCleanup } from './cleanup.js';
 import { createLayoutEditor } from './layout-editor.js';
@@ -128,8 +128,9 @@ function applyTransform() {
   stageEl.style.setProperty('--ms-zoom', String(state.zoom));
 }
 
-const isBusy = key => runtime.busy.has(`${state.activeLayer}:${key}`) || runtime.busy.has(`overall:${key}`) || runtime.layering.has(key);
-const busyText = key => runtime.taskStatus.get(`${state.activeLayer}:${key}`) || runtime.taskStatus.get(`overall:${key}`) || '';
+const layersBusy = key => runtime.busy.has(`layers:${key}`) || runtime.layering.has(key);
+const isBusy = key => runtime.busy.has(`overall:${key}`) || layersBusy(key);
+const busyText = key => runtime.taskStatus.get(`layers:${key}`) || runtime.taskStatus.get(`overall:${key}`) || '';
 
 /** Cross-shaped feather controls: left click raises a side by 5%, right click lowers it. */
 function featherControls(key) {
@@ -176,21 +177,18 @@ function actionsHtml(key) {
 }
 
 /**
- * Buttons for a derived layer (地表 / 蒙版 / 其他层), as on the original page: upload, download and
- * generate that layer, and unload it once it has an image. Generating needs the overall image and a
- * prompt for the layer.
+ * Buttons for a derived layer (地表 / 蒙版 / 其他层): upload, download and unload that layer, and
+ * 「分层生成」, which produces 地表、蒙版 and the 其他层 with a prompt in one request.
  */
 function layerButtons(key, btn) {
   const layer = state.activeLayer;
   const short = LAYER_SHORT[layer];
   const has = Boolean(imageFor(key, layer));
-  const busy = runtime.busy.has(`${layer}:${key}`) || runtime.layering.has(key);
-  const prompt = String(prompts.layers[layer] || '').trim();
-  const generateLabel = busy ? '生成中…' : `${has ? '重新生成' : '生成'}${short}`;
+  const busy = layersBusy(key);
   return [
     btn('tile-upload', `上传${short}`, { disabled: busy }),
     ...(has ? [btn('tile-layer-download', `下载${short}`)] : []),
-    btn('tile-generate-layer', generateLabel, { primary: true, disabled: busy || !hasOverall(key) || !prompt }),
+    btn('tile-generate-layers', busy ? '生成中…' : '分层生成', { primary: true, disabled: busy || !hasOverall(key) }),
     ...(has ? [btn('tile-layer-remove', `卸载${short}`, { danger: true, disabled: busy })] : []),
   ];
 }
@@ -230,7 +228,7 @@ function render() {
   renderLayerTabs();
   const layerAll = $('layerAllBtn');
   layerAll.classList.toggle('hidden', !info || state.activeLayer === 'overall');
-  layerAll.textContent = `生成所有${LAYER_LABELS[state.activeLayer]}`;
+  layerAll.textContent = '全部分层生成';
   if (!info) {
     stageEl.innerHTML = '';
     stageEl.style.width = '0px';
@@ -240,7 +238,7 @@ function render() {
   }
   stageEl.style.width = `${info.width}px`;
   stageEl.style.height = `${info.height}px`;
-  const parts = [];
+  const parts = state.overlay ? [overlayHtml(info)] : [];
   // The selected tile is drawn last so its card is never covered by a neighbour.
   const entries = Object.entries(allTiles()).sort(([a], [b]) => (a === state.selectedKey) - (b === state.selectedKey));
   for (const [key, tile] of entries) {
@@ -248,21 +246,16 @@ function render() {
     const entry = state.overlay ? overallFor(key) : imageFor(key);
     const selected = key === state.selectedKey;
     const center = key === CENTER_KEY;
-    const classes = ['ms-tile', center ? 'is-center' : `tone-${toneForTile(tile)}`, entry ? '' : 'is-empty', selected ? 'is-selected' : '',
-      state.hiddenTiles[key] ? 'is-hidden' : '', isBusy(key) ? 'is-busy' : ''].filter(Boolean).join(' ');
+    // In 叠加显示 a tile with any layer is a transparent frame above the preview; an empty tile stays below it.
+    const layered = state.overlay && LAYERS.some(layer => imageFor(key, layer));
+    const classes = ['ms-tile', center ? 'is-center' : `tone-${toneForTile(tile)}`, entry || layered ? '' : 'is-empty', selected ? 'is-selected' : '',
+      layered ? 'is-overlay-frame' : '', state.hiddenTiles[key] ? 'is-hidden' : '', isBusy(key) ? 'is-busy' : ''].filter(Boolean).join(' ');
     const feather = featherFor(key);
-    const img = (src, layer) => `<img class="ms-tile-img" data-ms-layer-img="${layer}" src="${src}" alt="" draggable="false">`;
-    // Feathered tiles are rasterised once and cached by their parameters. Feathering belongs to the overall layer.
-    const overallSrc = item => (!center && hasFeather(feather) ? featheredUrl(key, item, rect, feather) : item.url);
     let image = '';
-    if (state.overlay) {
-      // 叠加显示: overall at the bottom, then 地表、蒙版、其他层1、其他层2, as on the original page.
-      image = LAYERS.map(layer => {
-        const item = imageFor(key, layer);
-        return item ? img(layer === 'overall' ? overallSrc(item) : item.url, layer) : '';
-      }).join('');
-    } else if (entry) {
-      image = img(state.activeLayer === 'overall' ? overallSrc(entry) : entry.url, state.activeLayer);
+    // In 叠加显示 the images are drawn by the preview layer instead (see overlayHtml).
+    if (entry && !state.overlay) {
+      const src = state.activeLayer === 'overall' && !center && hasFeather(feather) ? featheredUrl(key, entry, rect, feather) : entry.url;
+      image = `<img class="ms-tile-img" data-ms-layer-img="${state.activeLayer}" src="${src}" alt="" draggable="false">`;
     }
     let overlay = '';
     if (!state.hideCards) {
@@ -275,16 +268,46 @@ function render() {
   updateStats();
 }
 
+/**
+ * 叠加显示, as on the original page: one full-stage container per layer, bottom to top 整体 → 地表
+ * → 蒙版 → 其他层1 → 其他层2, each holding that layer of every tile at the tile's position. So the
+ * overall images of all tiles lie under every derived layer, and an overlapping neighbour's overall
+ * image can no longer cover another tile's mask. Within a layer tiles keep the canvas order (the
+ * centre on top). Every layer is feathered like the overall image; hidden tiles are left out. The
+ * preview ignores the mouse, so clicks still reach the tiles above it.
+ */
+function overlayHtml(info) {
+  const tiles = Object.entries(allTiles()).sort(([a], [b]) => (a === CENTER_KEY) - (b === CENTER_KEY));
+  const layers = LAYERS.map(layer => {
+    const items = tiles.map(([key, tile]) => {
+      const item = imageFor(key, layer);
+      if (!item || state.hiddenTiles[key]) return '';
+      const rect = tileRect(tile, info);
+      const feather = featherFor(key);
+      const src = key !== CENTER_KEY && hasFeather(feather) ? featheredUrl(key, item, rect, feather, layer) : item.url;
+      return `<img class="ms-overlay-tile" data-ms-overlay-tile="${escapeHtml(key)}" src="${src}" alt="" draggable="false" style="left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:${rect.height}px">`;
+    }).join('');
+    return `<div class="ms-overlay-layer" data-ms-overlay-layer="${layer}">${items}</div>`;
+  }).join('');
+  return `<div class="ms-overlay" aria-label="全图层叠加预览">${layers}</div>`;
+}
+
+// Feathered images, cached per tile and layer by their parameters.
 const featherCache = new Map();
-function featheredUrl(key, entry, rect, feather) {
+function featheredUrl(key, entry, rect, feather, layer = 'overall') {
   const id = `${entry.url}|${Math.round(rect.width)}|${Math.round(rect.height)}|${feather.top}|${feather.right}|${feather.bottom}|${feather.left}`;
-  const cached = featherCache.get(key);
+  const cacheKey = `${layer}|${key}`;
+  const cached = featherCache.get(cacheKey);
   if (cached?.id === id) return cached.url;
   // Rasterise synchronously to a data URL: the preview must reflect feather steps immediately.
   const canvas = featheredCanvas(entry.image, rect.width, rect.height, feather);
   const url = canvas.toDataURL('image/png');
-  featherCache.set(key, { id, url });
+  featherCache.set(cacheKey, { id, url });
   return url;
+}
+/** Drop every cached feathered image of a tile (all layers). */
+function forgetFeather(key) {
+  for (const cacheKey of [...featherCache.keys()]) if (cacheKey.endsWith(`|${key}`)) featherCache.delete(cacheKey);
 }
 
 /** 当前图层: 整体 / 地表 / 蒙版 on the first row, 其他层1 / 其他层2 and 叠加显示 on the second. */
@@ -406,7 +429,7 @@ function replaceTileImage(key, entry) {
   // Derived layers no longer match the new overall image.
   const stale = DERIVED_LAYERS.filter(layer => state.layerImages[layer]?.[key]);
   stale.forEach(layer => removeLayerImage(layer, key));
-  featherCache.delete(key);
+  forgetFeather(key);
   return stale.length;
 }
 
@@ -576,32 +599,37 @@ const tileRatio = tile => nearestRatio(tile.w * state.source.width, tile.h * sta
 const tileBasePrompt = () => expandPrompt(state.perspective, '', prompts.expand);
 
 /**
- * Generate one derived layer of one tile from its overall image with that layer's prompt. Each layer
- * is its own request: generating one layer never generates another. An existing image is replaced.
+ * 分层生成: one request returns every layer of one tile, in plan order — 地表层, 蒙版层, then the
+ * 其他层 that have a prompt. The reference is the tile's overall image. Existing layer images are
+ * replaced. When the model returns a different number of images nothing is written.
  */
-async function generateLayer(key, layer, { silent = false } = {}) {
+async function generateLayers(key, { silent = false } = {}) {
   const base = overallFor(key);
-  if (!base || layer === 'overall') return;
-  const prompt = String(prompts.layers[layer] || '').trim();
-  if (!prompt) { if (!silent) toast(`请先在「设置」里填写${LAYER_LABELS[layer]}的提示词`, 'info'); return; }
-  const id = `${layer}:${key}`;
+  if (!base) return;
+  const plan = layerGenerationPlan(prompts.layers);
+  const id = `layers:${key}`;
   if (runtime.busy.has(id)) return;
   setBusy(id, true, '准备中');
   render();
   let generated = null;
   const references = [];
+  const entries = [];
   try {
-    references.push(await uploadReference(await shrinkReference(base.blob), `${layer}_ref_${safeName(key)}.png`));
-    generated = await trackedGenerate(id, { prompt, references, ratio: nearestRatio(base.width, base.height) });
-    const entry = await fetchResult(generated, blob => decodeChecked(blob, `${layer}_${safeName(key)}.png`), runtime.controller.signal);
+    references.push(await uploadReference(await shrinkReference(base.blob), `layers_ref_${safeName(key)}.png`));
+    generated = await trackedGenerate(id, { prompt: layerGenerationPrompt(plan), references, ratio: nearestRatio(base.width, base.height) });
+    const count = generated.images.length;
+    if (count !== plan.length) throw new Error(`需要 ${plan.length} 张分层图片，模型返回了 ${count} 张，请重新生成`);
+    entries.push(...await fetchResults(generated, (blob, index) => decodeChecked(blob, `${plan[index].layer}_${safeName(key)}.png`), runtime.controller.signal));
     // The overall image may have been replaced or the project reset while waiting.
-    if (overallFor(key) !== base) { releaseImage(entry); return; }
-    setLayerImage(layer, key, entry);
+    if (overallFor(key) !== base) return;
+    plan.forEach((item, index) => setLayerImage(item.layer, key, entries[index]));
+    entries.length = 0;
     markDirty();
-    if (!silent) toast(`${LAYER_LABELS[layer]}已生成`, 'success');
+    if (!silent) toast(`分层已生成：${plan.map(item => item.label).join('、')}`, 'success');
   } catch (error) {
     if (!silent) handleGenerationError(error); else throw error;
   } finally {
+    entries.forEach(releaseImage);
     releaseReferences(references);
     releaseResult(generated);
     setBusy(id, false);
@@ -1302,7 +1330,7 @@ const layering = { key: '', session: -1, preset: 'default', rows: Array(CUSTOM_L
 
 function openLayering(key) {
   if (!overallFor(key)) return;
-  if (runtime.layering.has(key) || DERIVED_LAYERS.some(layer => runtime.busy.has(`${layer}:${key}`))) { toast('该图块正在处理，请稍后重试', 'info'); return; }
+  if (layersBusy(key)) { toast('该图块正在处理，请稍后重试', 'info'); return; }
   discardLayeringResults();
   Object.assign(layering, { key, session: runtime.session, results: [], plan: [], running: false });
   $('layeringStatus').textContent = '';
@@ -1525,7 +1553,7 @@ async function handleAction(action, target) {
     case 'toggle-tile-style': toggleTileStyle(); break;
     case 'pick-tile-style': pickTileStyle(target.dataset.msValue); break;
     case 'pick-tile-perspective': state.perspective = target.dataset.msValue; $('perspectiveSelect').value = state.perspective; syncTileDialog(); markDirty(); break;
-    case 'tile-generate-layer': if (guardGeneration()) await generateLayer(key, state.activeLayer); break;
+    case 'tile-generate-layers': if (guardGeneration()) await generateLayers(key); break;
     case 'tile-layer-download': {
       const item = imageFor(key, state.activeLayer);
       if (item) downloadBlob(item.blob, `${projectName()}_${safeName(key)}_${state.activeLayer}.png`);
@@ -1551,22 +1579,22 @@ async function handleAction(action, target) {
       if (await confirmDialog({ title: '卸载图块图片？', message: '该图块的图片及其分层、羽化设置将被清除，空框保留。', confirmText: '卸载', tone: 'danger' }) !== 'confirm') break;
       releaseImage(state.tileImages[key]); delete state.tileImages[key]; delete state.feathers[key];
       DERIVED_LAYERS.forEach(layer => removeLayerImage(layer, key));
-      featherCache.delete(key); render(); markDirty(); break;
+      forgetFeather(key); render(); markDirty(); break;
     }
     case 'tile-delete': removeEmptyTile(key); render(); markDirty(); break;
     case 'stop': stopGeneration(); break;
     case 'generate-layer-all': {
-      if (state.activeLayer === 'overall') { toast('请先切换到要生成的分层', 'info'); break; }
-      if (!String(prompts.layers[state.activeLayer] || '').trim()) { toast(`请先在「设置」里填写${LAYER_LABELS[state.activeLayer]}的提示词`, 'info'); break; }
       if (!guardGeneration()) break;
-      const keys = Object.keys(allTiles()).filter(k => hasOverall(k) && !imageFor(k, state.activeLayer));
-      if (!keys.length) { toast('所有图块都已有该分层', 'info'); break; }
-      if (await confirmDialog({ title: '批量生成分层？', message: `将为 ${keys.length} 个图块生成${LAYER_LABELS[state.activeLayer]}，每块调用 1 次模型并计费，共 ${keys.length} 次。`, confirmText: '开始' }) !== 'confirm') break;
+      const plan = layerGenerationPlan(prompts.layers);
+      // A tile is done when every planned layer exists; tiles missing any of them are regenerated in full.
+      const keys = Object.keys(allTiles()).filter(k => hasOverall(k) && plan.some(item => !imageFor(k, item.layer)));
+      if (!keys.length) { toast('所有图块都已有分层', 'info'); break; }
+      if (await confirmDialog({ title: '批量分层生成？', message: `将为 ${keys.length} 个图块各发 1 次请求，一次生成${plan.map(item => item.label).join('、')}，共 ${keys.length} 次计费。已有的分层图片会被替换。`, confirmText: '开始' }) !== 'confirm') break;
       runtime.auto = { running: true, stop: false }; updateTaskInfo();
-      const layer = state.activeLayer; let failed = 0;
+      let failed = 0;
       try {
         await runWithLimit(keys, concurrency(), async k => {
-          try { await generateLayer(k, layer, { silent: true }); } catch (error) { failed++; handleGenerationError(error); }
+          try { await generateLayers(k, { silent: true }); } catch (error) { failed++; handleGenerationError(error); }
         });
       } finally { runtime.auto = { running: false, stop: false }; updateTaskInfo(); }
       toast(failed ? `完成，${failed} 个图块失败` : '分层已全部生成', failed ? 'error' : 'success'); break;
