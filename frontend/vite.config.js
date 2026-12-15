@@ -387,6 +387,7 @@ export const pages = [
   { page: 'gaussian-viewer', mainSrc: 'frontend/src/gaussian-viewer/main.js', handwrittenFiles: [], htmlSrc: 'frontend/src/pages/gaussian-viewer/index.html', isPage: true },
   { page: 'gaussian', mainSrc: 'frontend/src/gaussian/main.js', handwrittenFiles: [], htmlSrc: 'frontend/src/pages/gaussian/index.html', isPage: true },
   { page: 'pose-studio', mainSrc: 'frontend/src/pose-studio/main.js', handwrittenFiles: [], htmlSrc: 'frontend/src/pages/pose-studio/index.html', isPage: true },
+  { page: 'map-stitch', mainSrc: 'frontend/src/map-stitch/main.js', handwrittenFiles: [], htmlSrc: 'frontend/src/pages/map-stitch/index.html', isPage: true },
   { page: 'feedback-admin', mainSrc: 'frontend/src/pages/feedback-admin/main.js', handwrittenFiles: [], htmlSrc: 'frontend/src/pages/feedback-admin/index.html', isPage: true },
   { page: 'gpt-chat', mainSrc: 'frontend/src/gpt-chat/main.js', handwrittenFiles: [], htmlSrc: 'frontend/src/pages/gpt-chat/index.html', isPage: true },
   { page: 'index', mainSrc: 'frontend/src/index/main.js', handwrittenFiles: [], htmlSrc: 'frontend/src/pages/index/index.html', isPage: true },
@@ -405,7 +406,7 @@ export const modulePages = new Set([
   'login', 'public-video-links', 'storage-quota', 'workflow-config', 'ai-connections', 'canvas-manager',
   'access-control', 'feedback-admin', 'user-management', 'my-account',
   'user-data-migration', 'gpt-chat', 'broadcast-admin', 'gaussian-viewer',
-  'fbx-node-picker', 'angle', 'gaussian', 'pose-studio', 'vnccs', 'workflow-settings', 'index',
+  'fbx-node-picker', 'angle', 'gaussian', 'pose-studio', 'map-stitch', 'vnccs', 'workflow-settings', 'index',
   'api-settings', 'asset-manager', 'storage-manager', 'comfyui-settings', 'rh-workflow-settings', 'canvas', 'vnccs-pose-studio-embed',
 ]);
 

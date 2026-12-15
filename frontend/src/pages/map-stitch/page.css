@@ -1,0 +1,485 @@
+
+        :root {
+            --accent:#111827;
+            --bg:#f9fafb;
+            --card:#ffffff;
+            --line:#e5e7eb;
+            --muted:#6b7280;
+            --soft:#f3f4f6;
+            --danger:#d34332;
+            --easing:cubic-bezier(.4,0,.2,1);
+            --ms-ink:var(--text, #111827);
+            --ms-float:var(--soft);
+            /* 图块的方向色是功能色（上橙红、右蓝、下橄榄绿、左紫），不随主题变化 */
+            --tone-top:#c2410c;
+            --tone-right:#1d70a2;
+            --tone-bottom:#6f7d1f;
+            --tone-left:#8c3f7a;
+            --tone-center:#23704a;
+        }
+        .theme-dark, .studio-theme-dark {
+            --accent:#f8fafc;
+            --bg:#0f141d;
+            --card:#151b25;
+            --line:#263241;
+            --muted:#9ca3af;
+            --soft:#111827;
+            --danger:#f0735f;
+        }
+        * { box-sizing:border-box; }
+        *::-webkit-scrollbar { width:10px; height:10px; background:transparent; }
+        *::-webkit-scrollbar-thumb { background:#d1d5db; border:3px solid transparent; background-clip:padding-box; border-radius:10px; }
+        html, body { height:100%; }
+        body {
+            margin:0;
+            background:var(--bg);
+            color:var(--ms-ink);
+            font-family:'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+            -webkit-font-smoothing:antialiased;
+            overflow:hidden;
+        }
+        .hidden { display:none !important; }
+
+        .glass-btn { background:#111827; color:#fff; transition:all .3s var(--easing); }
+        .glass-btn:hover { background:#000; transform:translateY(-1px); box-shadow:0 12px 24px rgba(0,0,0,.1); }
+        .glass-btn:disabled { opacity:.45; cursor:not-allowed; transform:none; box-shadow:none; }
+
+        .size-select {
+            width:100%; min-width:0; height:34px; padding:0 10px;
+            border:1px solid var(--line); border-radius:12px; background:var(--soft); color:var(--ms-ink);
+            outline:none; font-size:11px; font-weight:800;
+            overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+        }
+        .size-select:disabled { opacity:.55; cursor:not-allowed; }
+        .transfer-prompt {
+            width:100%; padding:12px; border:1px solid var(--line); border-radius:14px;
+            background:var(--soft); color:var(--ms-ink); outline:none; resize:vertical;
+            font-size:12px; line-height:1.6; font-weight:700;
+        }
+        .transfer-prompt::placeholder { color:var(--muted); opacity:.72; }
+
+        /* ---------------------------------------------------------------- 全屏布局（在 iframe 内铺满） */
+        .ms-app { position:fixed; inset:0; display:flex; flex-direction:column; background:var(--bg); }
+        .ms-topbar {
+            display:flex; align-items:center; gap:16px; flex:0 0 auto;
+            min-height:56px; padding:8px 14px;
+            border-bottom:1px solid var(--line); background:var(--card);
+            box-shadow:0 2px 10px rgba(0,0,0,.08); z-index:5;
+        }
+        .ms-title { margin:0; font-size:18px; font-weight:900; letter-spacing:.02em; white-space:nowrap; }
+        .ms-title-hint { color:var(--muted); font-size:11px; font-weight:700; white-space:nowrap; }
+        .ms-overlap { display:flex; flex-direction:column; gap:2px; width:120px; flex:0 0 auto; }
+        .ms-overlap span { color:var(--muted); font-size:10px; font-weight:800; }
+        .ms-overlap span b { color:var(--ms-ink); font-family:'JetBrains Mono', monospace; }
+        .ms-overlap input { width:100%; }
+        /* ---------------------------------------------------------------- 滑块
+           细轨道（4px）+ 已选部分填充主题色 + 带白边和阴影的小圆钮，悬停放大、聚焦外圈、拖动时加深。
+           全局暗色主题用 !important 给所有 input 刷了背景色和轨道色（就是之前那条 16px 高的粗色块），
+           这里用更高的优先级覆盖，只作用于本页 .ms-range。 */
+        :root { --ms-range-accent:var(--mf-accent, #0a84ff); --ms-range-track:rgba(148,163,184,.28); --ms-range-thumb:#fff; }
+        :root body input.ms-range[type=range] {
+            -webkit-appearance:none; appearance:none; display:block; height:20px; margin:0; padding:0;
+            border:0 !important; border-radius:999px; background:transparent !important; cursor:pointer; outline:none;
+            --ms-fill:0%;
+        }
+        :root body input.ms-range[type=range]::-webkit-slider-runnable-track {
+            height:4px; border-radius:999px;
+            background:linear-gradient(to right, var(--ms-range-accent) 0 var(--ms-fill), var(--ms-range-track) var(--ms-fill) 100%) !important;
+        }
+        :root body input.ms-range[type=range]::-webkit-slider-thumb {
+            -webkit-appearance:none; appearance:none; width:14px; height:14px; margin-top:-5px; border-radius:50%;
+            background:var(--ms-range-thumb) !important; border:2px solid var(--ms-range-accent);
+            box-shadow:0 1px 3px rgba(0,0,0,.35); transition:transform .12s var(--easing), box-shadow .12s var(--easing);
+        }
+        :root body input.ms-range[type=range]:hover::-webkit-slider-thumb { transform:scale(1.15); }
+        :root body input.ms-range[type=range]:active::-webkit-slider-thumb { transform:scale(1.15); box-shadow:0 0 0 5px color-mix(in srgb, var(--ms-range-accent) 25%, transparent), 0 1px 3px rgba(0,0,0,.35); }
+        :root body input.ms-range[type=range]:focus-visible::-webkit-slider-thumb { box-shadow:0 0 0 4px color-mix(in srgb, var(--ms-range-accent) 35%, transparent); }
+        :root body input.ms-range[type=range]::-moz-range-track { height:4px; border-radius:999px; background:var(--ms-range-track); }
+        :root body input.ms-range[type=range]::-moz-range-progress { height:4px; border-radius:999px; background:var(--ms-range-accent); }
+        :root body input.ms-range[type=range]::-moz-range-thumb { width:10px; height:10px; border-radius:50%; background:var(--ms-range-thumb); border:2px solid var(--ms-range-accent); box-shadow:0 1px 3px rgba(0,0,0,.35); }
+        :root body input.ms-range[type=range]:disabled { cursor:not-allowed; opacity:.45; }
+        :root body input.ms-range[type=range]:disabled::-webkit-slider-thumb { transform:none; }
+        .ms-topbar-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-left:auto; }
+
+        .ms-btn {
+            display:inline-flex; align-items:center; justify-content:center; gap:6px;
+            min-height:34px; padding:0 12px; border:1px solid var(--line); border-radius:10px;
+            background:var(--card); color:var(--ms-ink); font-size:12px; font-weight:800; cursor:pointer;
+            white-space:nowrap; transition:all .2s var(--easing);
+        }
+        .ms-btn:hover:not(:disabled) { border-color:var(--accent); }
+        .ms-btn:disabled { opacity:.45; cursor:not-allowed; }
+        .ms-btn-lg { min-height:42px; padding:0 18px; font-size:13px; }
+        .ms-btn-sm { min-height:28px; padding:0 10px; font-size:11px; }
+        .ms-primary {
+            display:inline-flex; align-items:center; justify-content:center; gap:8px;
+            min-height:42px; padding:0 20px; border:0; border-radius:10px;
+            font-size:13px; font-weight:800; cursor:pointer; border:1px solid var(--line);
+        }
+
+        /* ---------------------------------------------------------------- 画布 */
+        .ms-viewport {
+            position:relative; flex:1; min-height:0; overflow:hidden; cursor:default;
+            touch-action:none; user-select:none; -webkit-user-select:none;
+            background:
+                repeating-conic-gradient(var(--soft) 0 25%, var(--card) 0 50%) 0 0 / 24px 24px;
+        }
+        .ms-viewport.is-panning, .ms-viewport.is-panning * { cursor:grabbing !important; }
+        .ms-stage { position:absolute; left:0; top:0; transform-origin:0 0; will-change:transform; }
+
+        .ms-empty {
+            position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center;
+            gap:14px; padding:24px; text-align:center; background:transparent; z-index:1;
+        }
+        .ms-empty-icon { width:44px; height:44px; color:#c2410c; stroke-width:1.6; }
+        .ms-empty h2 { margin:0; font-size:26px; font-weight:900; }
+        .ms-empty-warning { max-width:640px; }
+        .ms-empty-warning p { margin:2px 0; color:#e0483a; font-size:12px; font-weight:700; line-height:1.7; }
+        .ms-empty-actions { display:flex; gap:12px; flex-wrap:wrap; justify-content:center; }
+        .ms-empty-note { margin:0; color:var(--muted); font-size:12px; font-weight:600; }
+
+        /* ---------------------------------------------------------------- 右上浮层与右侧按钮列 */
+        .ms-float-actions {
+            position:absolute; right:18px; top:74px; z-index:30; width:148px;
+            display:flex; flex-direction:column; gap:10px;
+        }
+        .ms-panel {
+            padding:8px; border:1px solid var(--line); border-radius:12px;
+            background:var(--ms-float); box-shadow:0 8px 20px rgba(0,0,0,.12);
+        }
+        .ms-panel-title { display:block; margin-bottom:6px; text-align:center; color:var(--muted); font-size:10px; font-weight:800; }
+        .ms-layer-tabs { display:flex; flex-direction:column; gap:4px; }
+        .ms-layer-row { display:flex; gap:4px; }
+        .ms-layer-tab {
+            flex:1 1 0; min-width:0; height:26px; padding:0 4px; border:0; border-radius:6px; background:var(--soft);
+            color:var(--muted); font-size:11px; font-weight:800; cursor:pointer; white-space:nowrap;
+        }
+        .ms-layer-tab[aria-pressed="true"] { background:var(--accent); color:#fff; }
+        /* 叠加显示是开关，与图层选择分开：描边样式，打开时填充 */
+        .ms-overlay-btn { flex:0 0 auto; width:100%; border:1px dashed var(--line); background:transparent; }
+        .ms-overlay-btn[aria-pressed="true"] { border-style:solid; border-color:var(--accent); }
+        .ms-select-panel { display:flex; flex-direction:column; gap:6px; }
+        .ms-select-panel label { display:flex; flex-direction:column; gap:3px; }
+        .ms-select-panel label span { color:var(--muted); font-size:10px; font-weight:800; }
+        .ms-side-btn {
+            display:flex; align-items:center; justify-content:flex-start; gap:8px;
+            width:100%; height:38px; padding:0 12px; border:1px solid var(--line); border-radius:10px;
+            background:var(--ms-float); color:var(--ms-ink); font-size:13px; font-weight:800; cursor:pointer;
+            box-shadow:0 8px 20px rgba(0,0,0,.1); transition:all .2s var(--easing);
+        }
+        .ms-side-btn:hover:not(:disabled) { border-color:var(--accent); }
+        .ms-side-btn:disabled { opacity:.45; cursor:not-allowed; }
+
+        /* ---------------------------------------------------------------- 左下悬浮 */
+        .ms-left-tools { position:absolute; left:18px; bottom:96px; z-index:30; display:flex; flex-direction:column; gap:10px; }
+        .ms-tool-btn {
+            display:grid; place-items:center; width:42px; min-height:42px; padding:4px;
+            border:1px solid var(--line); border-radius:10px; background:var(--ms-float); color:var(--ms-ink);
+            font-size:11px; font-weight:800; line-height:1.15; cursor:pointer;
+            box-shadow:0 8px 20px rgba(0,0,0,.1);
+        }
+        .ms-tool-btn:hover:not(:disabled) { border-color:var(--accent); }
+        .ms-tool-btn:disabled { opacity:.45; cursor:not-allowed; }
+        .ms-tool-btn[aria-pressed="true"] { background:var(--accent); color:#fff; }
+        .ms-memory {
+            position:absolute; left:18px; bottom:18px; z-index:30; width:142px; padding:8px 12px;
+            border:1px solid var(--line); border-radius:10px; background:var(--ms-float);
+            box-shadow:0 8px 20px rgba(0,0,0,.1); font-size:11px;
+        }
+        .ms-memory div { display:flex; justify-content:space-between; padding:2px 0; }
+        .ms-memory span { color:var(--muted); font-weight:700; }
+        .ms-memory b { font-family:'JetBrains Mono', monospace; font-weight:800; }
+        .ms-memory.is-warning b#statMemory { color:var(--danger); }
+        .ms-gen-status {
+            position:absolute; left:50%; bottom:18px; transform:translateX(-50%); z-index:30;
+            display:flex; align-items:center; gap:12px; padding:8px 14px;
+            border:1px solid var(--line); border-radius:999px; background:var(--ms-float);
+            box-shadow:0 8px 20px rgba(0,0,0,.14); font-size:12px; font-weight:800;
+        }
+        .ms-progress { width:120px; height:6px; border-radius:999px; background:var(--soft); overflow:hidden; }
+        .ms-progress-bar { height:100%; width:0; background:var(--accent); transition:width .3s var(--easing); }
+
+        /* ---------------------------------------------------------------- 图块 */
+        .ms-tile { position:absolute; box-sizing:border-box; overflow:visible; border-radius:4px; cursor:pointer; color:var(--ms-ink); }
+        .ms-tile-clip { position:absolute; inset:0; overflow:hidden; border-radius:4px; }
+        .ms-tile-img { position:absolute; inset:0; width:100%; height:100%; display:block; object-fit:fill; image-rendering:pixelated; pointer-events:none; }
+        .ms-tile.is-hidden .ms-tile-img { opacity:0; }
+
+        /* 空框：方向色底 + 斜纹 + 棋盘格 + 4px 描边 */
+        .ms-tile.tone-top { --tile-accent:var(--tone-top); --tile-wash:rgba(194,65,12,.34); --tile-soft:rgba(194,65,12,.18); }
+        .ms-tile.tone-right { --tile-accent:var(--tone-right); --tile-wash:rgba(29,112,162,.32); --tile-soft:rgba(29,112,162,.18); }
+        .ms-tile.tone-bottom { --tile-accent:var(--tone-bottom); --tile-wash:rgba(111,125,31,.34); --tile-soft:rgba(111,125,31,.2); }
+        .ms-tile.tone-left { --tile-accent:var(--tone-left); --tile-wash:rgba(140,63,122,.33); --tile-soft:rgba(140,63,122,.19); }
+        .ms-tile.is-center { --tile-accent:var(--tone-center); }
+        .ms-tile.is-empty {
+            background:
+                linear-gradient(var(--tile-wash), var(--tile-soft)),
+                repeating-linear-gradient(135deg, rgba(255,255,255,.18) 0 10px, transparent 10px 20px),
+                repeating-conic-gradient(rgba(255,255,255,.22) 0 25%, rgba(120,130,150,.22) 0 50%) 50% / 18px 18px;
+        }
+        .ms-tile { outline:calc(4px / var(--ms-zoom, 1)) solid var(--tile-accent); outline-offset:calc(-2px / var(--ms-zoom, 1)); }
+        .ms-tile.is-center { outline-width:calc(3px / var(--ms-zoom, 1)); }
+        .ms-tile:hover, .ms-tile.is-selected {
+            box-shadow:0 0 0 calc(8px / var(--ms-zoom, 1)) color-mix(in srgb, var(--tile-accent) 30%, transparent);
+            filter:saturate(1.12);
+        }
+        .ms-tile.is-center { z-index:2; }
+        .ms-tile.is-selected { z-index:3; }
+        .ms-hide-borders .ms-tile, .ms-hide-borders .ms-tile:hover, .ms-hide-borders .ms-tile.is-selected {
+            outline-color:transparent; box-shadow:none; filter:none;
+        }
+        .ms-tile.is-busy .ms-tile-clip::after {
+            content:''; position:absolute; inset:0; background:rgba(15,20,29,.45); animation:ms-pulse 1.2s ease-in-out infinite;
+        }
+        @keyframes ms-pulse { 50% { opacity:.45; } }
+
+        /* 卡片和标签用 scale(1/zoom) 抵消画布缩放，缩放时尺寸保持不变 */
+        .ms-tile-label, .ms-tile-actions {
+            position:absolute; left:50%; top:50%;
+            transform:translate(-50%, -50%) scale(calc(1 / var(--ms-zoom, 1)));
+            transform-origin:center center;
+        }
+        .ms-tile-label {
+            display:flex; flex-direction:column; align-items:center; gap:8px; width:160px; padding:12px 14px;
+            border:2px solid var(--tile-accent); border-radius:6px; background:var(--ms-float);
+            box-shadow:0 6px 18px rgba(0,0,0,.28); text-align:center; font-size:18px; font-weight:800; line-height:1.25;
+        }
+        .ms-tile-label strong {
+            display:inline-flex; align-items:center; justify-content:center; width:118px; min-height:32px; padding:6px 10px;
+            border-radius:6px; background:var(--tile-accent); color:#fffaf0; font-size:16px; font-weight:800; line-height:1;
+        }
+        .ms-tile-label small { color:var(--muted); font-size:10px; font-weight:600; }
+        .ms-tile-label .ms-busy-text { color:var(--ms-ink); font-size:12px; font-weight:800; }
+        .ms-tile.is-selected .ms-tile-label { display:none; }
+
+        .ms-tile-actions {
+            z-index:4; display:grid; grid-template-columns:repeat(2, minmax(84px, 1fr)); gap:6px;
+            min-width:190px; max-width:300px; padding:8px 10px;
+            border:3px solid var(--tile-accent); border-radius:8px; background:var(--ms-float);
+            box-shadow:0 14px 34px rgba(0,0,0,.4); cursor:default;
+        }
+        .ms-tile-actions.is-wide { min-width:250px; }
+        .ms-act-btn {
+            display:inline-flex; align-items:center; justify-content:center; gap:6px;
+            min-width:84px; height:30px; padding:0 8px; border:1px solid var(--line); border-radius:6px;
+            background:var(--soft); color:var(--ms-ink); font-size:12px; font-weight:700; cursor:pointer; white-space:nowrap;
+        }
+        .ms-act-btn:hover:not(:disabled) { border-color:var(--accent); }
+        .ms-act-btn:disabled { opacity:.5; cursor:not-allowed; }
+        .ms-act-btn.is-primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+        .ms-act-btn.is-danger { color:var(--danger); border-color:var(--danger); grid-column:1 / -1; height:26px; font-size:11px; }
+
+        /* 羽化十字键 */
+        .ms-feather { grid-column:1 / -1; display:grid; grid-template-columns:repeat(3, 1fr); gap:4px; align-items:center; margin-top:2px; }
+        .ms-feather-btn {
+            display:inline-flex; align-items:center; justify-content:center; gap:4px; height:24px; padding:0 6px;
+            border:1px solid var(--line); border-radius:6px; background:var(--soft); color:var(--ms-ink);
+            font-size:11px; font-weight:800; cursor:pointer; white-space:nowrap;
+        }
+        .ms-feather-btn:hover { border-color:var(--accent); }
+        .ms-feather-top { grid-column:2; grid-row:1; }
+        .ms-feather-left { grid-column:1; grid-row:2; }
+        .ms-feather-mid { grid-column:2; grid-row:2; display:flex; flex-direction:column; gap:3px; }
+        .ms-feather-right { grid-column:3; grid-row:2; }
+        .ms-feather-bottom { grid-column:2; grid-row:3; }
+        .ms-feather-eye, .ms-feather-borders {
+            height:22px; border:1px solid var(--line); border-radius:6px; background:var(--soft); color:var(--ms-ink);
+            font-size:10px; font-weight:700; cursor:pointer;
+        }
+        .ms-feather-borders[aria-pressed="true"] { background:var(--accent); color:#fff; }
+
+
+        /* ---------------------------------------------------------------- 弹窗 */
+        .ms-dialog {
+            /* 项目全局样式把 margin 重置为 0，<dialog> 靠默认 margin:auto 居中的机制随之失效，必须显式写出 */
+            margin:auto;
+            width:min(640px, calc(100vw - 32px)); max-height:calc(100vh - 32px); padding:0;
+            border:1px solid var(--line); border-radius:18px; background:var(--card); color:var(--ms-ink);
+            box-shadow:0 24px 70px rgba(15,23,42,.28);
+        }
+        .ms-dialog-narrow { width:min(460px, calc(100vw - 32px)); }
+        .ms-dialog-wide { width:min(1080px, calc(100vw - 32px)); }
+        .ms-dialog::backdrop { background:rgba(15,23,42,.46); backdrop-filter:blur(6px); }
+        .ms-dialog-body { display:flex; flex-direction:column; gap:12px; padding:20px; max-height:calc(100vh - 34px); overflow:auto; }
+        .ms-dialog-title { margin:0; font-size:16px; font-weight:800; }
+        .ms-sub { color:var(--muted); font-size:11px; font-weight:700; font-family:'JetBrains Mono', monospace; }
+        .ms-dialog-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:4px; }
+        .ms-field { display:flex; flex-direction:column; gap:6px; min-width:0; }
+        .ms-field > span, .ms-label { color:var(--muted); font-size:10px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; }
+        .ms-field input[type=range] { width:100%; accent-color:var(--accent); }
+        .ms-inline { flex-direction:row; align-items:center; gap:8px; }
+        .ms-note { margin:0; color:var(--muted); font-size:11px; line-height:1.6; font-weight:600; }
+        .ms-layout-row { display:flex; gap:8px; }
+        .ms-preview { border:1px solid var(--line); border-radius:12px; overflow:hidden; background:var(--soft); }
+        .ms-preview img { display:block; width:100%; max-height:46vh; object-fit:contain; }
+        .ms-toolbar-group { display:flex; align-items:center; gap:6px; }
+        .ms-wrap { flex-wrap:wrap; }
+        .ms-auto-width { width:auto; min-width:96px; }
+
+        @media (max-width: 1100px) {
+            .ms-title-hint { display:none; }
+            .ms-overlap { width:96px; }
+        }
+
+        /* ---------------------------------------------------------------- 自定义生成与布局编辑器（按原站） */
+        .ms-dialog-generate { width:min(760px, calc(100vw - 32px)); }
+        .ms-dialog-body { position:relative; }
+        .ms-dialog-close {
+            position:absolute; right:16px; top:16px; display:grid; place-items:center; width:32px; height:32px;
+            border:0; border-radius:8px; background:transparent; color:var(--muted); cursor:pointer;
+        }
+        .ms-dialog-close:hover { background:var(--soft); color:var(--ms-ink); }
+        .ms-dialog-sub { margin:-4px 0 4px; color:var(--muted); font-size:13px; font-weight:600; }
+        .ms-fieldset { display:flex; flex-direction:column; gap:14px; min-width:0; margin:0; padding:0; border:0; }
+        .ms-fieldset:disabled { opacity:.6; }
+        .ms-two-col { display:flex; flex-wrap:wrap; gap:18px 28px; }
+        .ms-label { color:var(--ms-ink); font-size:13px; font-weight:800; letter-spacing:0; text-transform:none; }
+        .ms-count { align-self:flex-end; color:var(--muted); font-size:12px; font-weight:700; font-family:'JetBrains Mono', monospace; }
+        .ms-tight { margin-top:6px; }
+        .ms-error { margin:0; min-height:0; color:var(--danger); font-size:12px; font-weight:700; }
+        .ms-error:empty { display:none; }
+
+        /* 分段选择器 */
+        .ms-seg { display:inline-flex; flex-wrap:wrap; gap:2px; padding:3px; border-radius:10px; background:var(--soft); }
+        .ms-seg-btn {
+            height:30px; padding:0 14px; border:0; border-radius:8px; background:transparent;
+            color:var(--muted); font-size:13px; font-weight:700; cursor:pointer; white-space:nowrap;
+        }
+        .ms-seg-btn:hover:not(:disabled):not([aria-pressed="true"]) { color:var(--ms-ink); }
+        .ms-seg-btn[aria-pressed="true"] { background:var(--accent); color:#fff; }
+        .ms-seg-btn:disabled { opacity:.5; cursor:not-allowed; }
+
+        .ms-layout-row { display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
+        .ms-layout-thumb {
+            align-self:flex-start; display:block; padding:0; border:1px solid var(--line); border-radius:10px;
+            background:#faf7f0; overflow:hidden; cursor:pointer; line-height:0;
+        }
+        .ms-layout-thumb:hover { border-color:var(--accent); }
+        .ms-layout-thumb-canvas { display:block; max-width:100%; }
+
+        /* 图块 API 生成弹窗：勾选画风描述后加宽，右侧出现画风栏（原站 520 / 900） */
+        .ms-dialog-tile { width:min(560px, calc(100vw - 32px)); }
+        .ms-dialog-tile.is-art { width:min(920px, calc(100vw - 32px)); }
+        .ms-tile-grid { display:grid; grid-template-columns:minmax(0, 1fr); gap:18px; }
+        .ms-dialog-tile.is-art .ms-tile-grid { grid-template-columns:minmax(0, 1fr) 300px; }
+        .ms-tile-main, .ms-tile-art { display:flex; flex-direction:column; gap:14px; min-width:0; }
+        .ms-tile-art { gap:8px; padding-left:18px; border-left:1px solid var(--line); }
+        #tileBasePrompt { color:var(--muted); }
+        .ms-check { display:inline-flex; align-items:center; gap:6px; color:var(--ms-ink); font-size:13px; font-weight:700; cursor:pointer; }
+        .ms-check input { width:16px; height:16px; accent-color:var(--accent); }
+        .ms-tile-options { display:grid; grid-template-columns:auto auto 1fr; gap:14px 22px; align-items:start; }
+        .ms-readonly { display:inline-flex; align-items:center; height:36px; padding:0 12px; border-radius:10px; background:var(--soft); color:var(--ms-ink); font-size:13px; font-weight:700; }
+        .ms-btn.is-active { border-color:var(--accent); background:var(--accent); color:#fff; }
+        .ms-style-grid { display:flex; flex-wrap:wrap; gap:8px; }
+        .ms-style-item {
+            display:flex; flex-direction:column; gap:4px; width:104px; padding:4px; border:1px solid var(--line); border-radius:10px;
+            background:var(--soft); color:var(--ms-ink); font-size:11px; font-weight:700; cursor:pointer;
+        }
+        .ms-style-item[aria-pressed="true"] { border-color:var(--accent); box-shadow:inset 0 0 0 1px var(--accent); }
+        .ms-style-item img { display:block; width:100%; height:60px; object-fit:contain; border-radius:6px; background:#0b1220; }
+        .ms-style-item span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+        @media (max-width: 720px) { .ms-dialog-tile.is-art .ms-tile-grid { grid-template-columns:minmax(0, 1fr); } .ms-tile-art { padding-left:0; border-left:0; } }
+
+        /* 布局编辑器 */
+        /* 布局编辑器基本盖满窗口：固定宽高，切换模式不会改变弹窗尺寸，画布占满剩余空间 */
+        .ms-dialog-layout { width:calc(100vw - 48px); height:calc(100vh - 48px); max-width:none; max-height:none; }
+        .ms-dialog-layout .ms-dialog-body { height:100%; max-height:none; overflow:hidden; }
+        .ms-layout-modes { display:flex; flex-wrap:nowrap; align-items:center; gap:10px; flex:0 0 auto; overflow-x:auto; }
+        .ms-layout-modes > * { flex:0 0 auto; }
+        .ms-layout-modes .ms-seg { flex-wrap:nowrap; }
+        /* 工具行始终单行：任何模式、任何窗口宽度下高度相同，画布大小不跟着跳动；放不下时横向滚动 */
+        .ms-layout-tools { display:flex; flex-wrap:nowrap; align-items:center; gap:10px 14px; height:44px; flex:0 0 44px; overflow-x:auto; overflow-y:hidden; }
+        /* 撤销、清空等操作靠右，窄窗口时颜色芯片先收窄，不让操作按钮被挤出可视区 */
+        #layoutDrawTools { margin-left:auto; }
+        .ms-layout-tools > * { flex:0 0 auto; }
+        .ms-layout-tools .ms-tool-group, .ms-layout-tools .ms-chip-row { flex-wrap:nowrap; }
+        .ms-tool-group { display:flex; flex-wrap:wrap; align-items:center; gap:10px 14px; }
+        .ms-inline-field { display:inline-flex; align-items:center; gap:8px; white-space:nowrap; }
+        .ms-inline-field .ms-label { font-size:12px; color:var(--muted); }
+        .ms-fixed-label { display:inline-block; min-width:6.5em; font-family:'JetBrains Mono', monospace; }
+        .ms-inline-range { width:160px; }
+        .ms-meaning-input { width:140px; height:32px; }
+        .ms-element-select { width:200px; height:32px; }
+        .ms-chip-row { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+        .ms-color-chip {
+            display:inline-flex; align-items:center; gap:6px; height:32px; padding:0 12px; border:1px solid var(--line); border-radius:8px;
+            background:var(--soft); color:var(--ms-ink); font-size:12px; font-weight:700; cursor:pointer; white-space:nowrap;
+        }
+        .ms-color-chip[aria-pressed="true"] { border-color:var(--accent); box-shadow:inset 0 0 0 1px var(--accent); }
+        .ms-color-chip:disabled { opacity:.5; cursor:not-allowed; }
+        .ms-swatch { width:14px; height:14px; border-radius:4px; border:1px solid rgba(255,255,255,.4); }
+        .ms-tool-group.is-empty .ms-inline-field { opacity:.5; }
+        .ms-layout-stage { flex:1; min-height:0; display:flex; align-items:center; justify-content:center; }
+        .ms-layout-svg {
+            display:block; max-width:100%; max-height:100%; width:auto; height:100%;
+            border:1px solid var(--line); border-radius:12px; touch-action:none; cursor:crosshair; background:#faf7f0; user-select:none;
+        }
+        .ms-layout-svg.is-elements { cursor:move; }
+        /* 窄窗口：颜色芯片只显示含义，颜色由色块表达，完整文案在 title 里 */
+        @media (max-width: 1400px) { .ms-dialog-layout .ms-chip-name { display:none; } }
+
+        /* ---------------------------------------------------------------- 确认框与提示（wf-feedback.js）
+           共享组件的样式在 workflow-settings.css 里，本页没有引入它（那份文件会改写 body 等全局样式），
+           所以之前确认框和提示都没有样式、贴在左上角。这里按本页暗色主题补上：确认框居中，提示在底部居中。 */
+        .wf-dialog {
+            margin:auto; width:min(420px, calc(100vw - 32px)); padding:22px;
+            border:1px solid var(--line); border-radius:18px; background:var(--card); color:var(--ms-ink);
+            box-shadow:0 24px 70px rgba(15,23,42,.28);
+        }
+        .wf-dialog::backdrop { background:rgba(15,23,42,.46); backdrop-filter:blur(6px); }
+        .wf-dialog[open] { animation:ms-pop .18s var(--easing); }
+        @keyframes ms-pop { from { opacity:0; transform:scale(.96); } }
+        .wf-dialog-title { margin:0; font-size:16px; font-weight:800; }
+        .wf-dialog-message { margin:10px 0 0; color:var(--muted); font-size:13px; line-height:1.6; font-weight:600; }
+        .wf-dialog-actions { display:flex; justify-content:flex-end; flex-wrap:wrap; gap:8px; margin-top:20px; }
+        .wf-btn {
+            min-height:38px; padding:0 18px; border:1px solid var(--line); border-radius:10px;
+            background:var(--soft); color:var(--ms-ink); font-size:13px; font-weight:800; cursor:pointer;
+        }
+        .wf-btn:hover { border-color:var(--ms-range-accent); }
+        .wf-btn-primary { border-color:var(--ms-range-accent); background:var(--ms-range-accent); color:#fff; }
+        .wf-btn-danger { border-color:var(--danger); background:var(--danger); color:#fff; }
+        .wf-btn-danger:hover { border-color:var(--danger); filter:brightness(1.08); }
+
+        .wf-toasts {
+            position:fixed; left:50%; bottom:32px; z-index:2147483000; transform:translateX(-50%);
+            display:flex; flex-direction:column; align-items:center; gap:8px; pointer-events:none;
+        }
+        .wf-toast {
+            display:inline-flex; align-items:center; gap:10px; max-width:min(560px, calc(100vw - 32px)); padding:10px 18px;
+            border:1px solid var(--line); border-radius:999px; background:var(--card); color:var(--ms-ink);
+            font-size:13px; font-weight:700; box-shadow:0 12px 32px rgba(0,0,0,.28);
+            pointer-events:auto; cursor:pointer; animation:ms-toast-in .24s var(--easing); transition:opacity .2s ease, transform .2s ease;
+        }
+        .wf-toast.is-leaving { opacity:0; transform:translateY(8px); }
+        .wf-toast-dot { width:8px; height:8px; flex:0 0 auto; border-radius:50%; background:var(--ms-range-accent); }
+        .wf-toast-success .wf-toast-dot { background:#30d158; }
+        .wf-toast-error .wf-toast-dot { background:#ff6961; }
+        @keyframes ms-toast-in { from { opacity:0; transform:translateY(12px); } }
+
+        /* ---------------------------------------------------------------- 设置与自定义分层 */
+        .ms-dialog-settings { width:min(720px, calc(100vw - 32px)); }
+        .ms-field-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+        .ms-link-btn { border:0; background:transparent; color:var(--ms-range-accent); font-size:12px; font-weight:800; cursor:pointer; }
+        .ms-link-btn:hover { text-decoration:underline; }
+        .ms-settings-group { display:flex; flex-direction:column; gap:8px; padding-top:12px; border-top:1px solid var(--line); }
+        .ms-settings-layers { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:10px 14px; }
+        .ms-settings-layers .ms-label { color:var(--ms-ink); font-size:12px; }
+        .ms-settings-layers textarea { min-height:84px; resize:vertical; }
+        @media (max-width: 720px) { .ms-settings-layers { grid-template-columns:minmax(0, 1fr); } }
+
+        .ms-dialog-layering { width:min(720px, calc(100vw - 32px)); }
+        .ms-layering-list { display:flex; flex-direction:column; gap:6px; margin:0; padding-left:22px; list-style:decimal; color:var(--ms-ink); font-size:13px; font-weight:700; }
+        .ms-layering-list:empty { display:none; }
+        .ms-layering-list li { display:list-item; }
+        .ms-layering-list li::marker { color:var(--muted); }
+        .ms-layering-list input { width:100%; }
+        .ms-layering-results { display:grid; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); gap:12px; }
+        .ms-layering-result { display:flex; flex-direction:column; gap:6px; padding:8px; border:1px solid var(--line); border-radius:12px; background:var(--soft); }
+        .ms-layering-result img {
+            display:block; width:100%; aspect-ratio:16 / 9; object-fit:contain; border-radius:8px;
+            background:conic-gradient(#2a3342 25%, #1c2330 0 50%, #2a3342 0 75%, #1c2330 0) 0 0 / 14px 14px;
+        }
+        .ms-layering-result span { overflow:hidden; color:var(--muted); font-size:11px; font-weight:700; text-overflow:ellipsis; white-space:nowrap; }
+        .ms-layering-result select { height:32px; }
+

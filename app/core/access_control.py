@@ -54,6 +54,7 @@ _FALLBACK_ALL_PAGES: List[Dict[str, str]] = [
     {"id": "angle", "label": "视角粗调"},
     {"id": "gaussian", "label": "视角微调"},
     {"id": "pose-studio", "label": "姿势编辑"},
+    {"id": "map-stitch", "label": "地图扩展"},
     {"id": "gpt-chat", "label": "GPT 对话"},
     {"id": "canvas", "label": "无限画布"},
     {"id": "canvas-agent", "label": "画布 Agent"},

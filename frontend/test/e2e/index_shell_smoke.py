@@ -17,6 +17,7 @@ PAGE_IDS = [
     "angle",
     "gaussian",
     "pose-studio",
+    "map-stitch",
     "gpt-chat",
     "canvas",
     "asset-manager",

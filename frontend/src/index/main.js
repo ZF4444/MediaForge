@@ -59,9 +59,9 @@ let closeHelpDrawer = () => {};
         const LOCAL_NAV_COLLAPSED_KEY = 'studio_local_nav_collapsed';
         const SIDEBAR_PINNED_KEY = 'studio_sidebar_pinned';
         const DEFAULT_PAGE_ID = 'canvas';
-        const PAGE_IDS = ['angle','gaussian','pose-studio','gpt-chat','canvas','asset-manager','storage-manager','public-video-links','my-account','api-settings','comfyui-settings','user-management','user-data-migration','feedback-admin','broadcast-admin'];
+        const PAGE_IDS = ['angle','gaussian','pose-studio','map-stitch','gpt-chat','canvas','asset-manager','storage-manager','public-video-links','my-account','api-settings','comfyui-settings','user-management','user-data-migration','feedback-admin','broadcast-admin'];
         const LEGACY_USER_MANAGEMENT_TABS = {'access-control':'access','storage-quota':'quota'};
-        const LOCAL_PAGE_IDS = ['angle','gaussian','pose-studio'];
+        const LOCAL_PAGE_IDS = ['angle','gaussian','pose-studio','map-stitch'];
         const PAGE_META = {
             canvas: ['无限画布', '就绪'],
             'gpt-chat': ['GPT 对话', '准备开始对话'],
@@ -73,7 +73,7 @@ let closeHelpDrawer = () => {};
             'my-account': ['我的账户', '账户设置'],
             'user-management': ['用户管理', '管理团队成员'],
             'user-data-migration': ['数据迁移', '迁移本地数据'],
-            angle: ['视角粗调', '定制工具'], gaussian: ['视角微调', '定制工具'], 'pose-studio': ['姿势编辑', '定制工具'],
+            angle: ['视角粗调', '定制工具'], gaussian: ['视角微调', '定制工具'], 'pose-studio': ['姿势编辑', '定制工具'], 'map-stitch': ['地图扩展', '定制工具'],
             'feedback-admin': ['反馈管理', '管理用户反馈'], 'broadcast-admin': ['全局广播', '发布通知']
         };
 

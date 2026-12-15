@@ -20,6 +20,7 @@
         "nav.angle": { zh: "视角粗调", en: "Rough Angle" },
         "nav.gaussian": { zh: "视角微调", en: "Fine Angle" },
         "nav.poseStudio": { zh: "姿势编辑", en: "Pose Editor" },
+        "nav.mapStitch": { zh: "地图扩展", en: "Map Expand" },
         "nav.gpt": { zh: "GPT 对话", en: "GPT Chat" },
         "nav.canvas": { zh: "无限画布", en: "Canvas" },
         "nav.assetManager": { zh: "素材库", en: "Assets" },
