@@ -1577,5 +1577,40 @@
       "name",
       "workflow"
     ]
+  },
+  "MapStitchDiscardPayload": {
+    "properties": {
+      "refs": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "results": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/MapStitchDiscardResult"
+        }
+      }
+    },
+    "required": []
+  },
+  "MapStitchDiscardResult": {
+    "properties": {
+      "task_id": {
+        "type": "string",
+        "maxLength": 240,
+        "minLength": 1
+      },
+      "file_ids": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "task_id"
+    ]
   }
 }

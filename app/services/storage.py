@@ -1184,6 +1184,25 @@ def get_files_by_ids(file_ids: List[str]) -> Dict[str, Dict[str, Any]]:
     return {entry["file_id"]: entry for entry in entries if entry.get("file_id")}
 
 
+def unreferenced_file_ids(file_ids: List[str]) -> set[str]:
+    """Subset of ``file_ids`` that no history, conversation, canvas, asset or cover references.
+
+    Uses the same predicate as the background cleanup (``_UNREFERENCED_FILE_SQL``), so "referenced"
+    has a single definition. Callers treat ``ids - unreferenced_file_ids(ids)`` as in use.
+    """
+    ids = [str(item or "").strip() for item in file_ids or [] if str(item or "").strip()]
+    if not ids or not metadata_db_enabled():
+        return set()
+    _ensure_files_table()
+    with _db_connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"SELECT id FROM files WHERE id = ANY(%s) {_UNREFERENCED_FILE_SQL}",
+                (ids,),
+            )
+            return {str(row["id"]) for row in (cur.fetchall() or [])}
+
+
 def get_user_files_by_ids(file_ids: List[str], *, user_id: str = "") -> Dict[str, Dict[str, Any]]:
     ids = []
     seen = set()

@@ -581,6 +581,13 @@
     "APIRoute"
   ],
   [
+    "/api/map-stitch/discard",
+    [
+      "POST"
+    ],
+    "APIRoute"
+  ],
+  [
     "/api/models",
     [
       "GET"

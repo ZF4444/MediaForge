@@ -14,14 +14,16 @@ export function uploadPoseFile(file, endpoint) {
 
 // Upload a reference image and return its stored /api/files/ URL. The image-edit upstream only accepts
 // multipart files, and the backend can only turn stored /api/files/ URLs (not data: URLs) into files.
-export async function uploadReferenceImage(blob, filename) {
+export async function uploadReferenceImage(blob, filename, { purpose = '' } = {}) {
   const form = new FormData();
   form.append('files', blob, filename || 'reference.png');
+  // Optional tag so the backend can tell which page may delete the file again (see map-stitch).
+  if (purpose) form.append('purpose', purpose);
   const data = await upload(form);
   if (data?.quota_exceeded) throw new Error('存储空间不足，参考图上传失败');
   const item = (data?.files || [])[0];
   if (!item?.url) throw new Error('参考图上传失败：服务端未返回文件地址');
-  return { url: item.url, name: item.name || filename || 'reference.png', role: '' };
+  return { url: item.url, name: item.name || filename || 'reference.png', role: '', file_id: item.file_id || '' };
 }
 
 export const transferPose = payload => apiJson('/api/online-image', {

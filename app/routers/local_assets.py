@@ -18,7 +18,7 @@ import tempfile
 import uuid
 from typing import List, Optional, Tuple
 
-from fastapi import APIRouter, File, HTTPException, Request, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 
 from app.core.media import (
@@ -73,6 +73,13 @@ async def _spool_upload(file: UploadFile) -> Optional[Tuple[tempfile.SpooledTemp
     return tmp, size, digest.hexdigest()
 
 
+# files.source for reference images uploaded by the map stitch page. The page deletes them again as
+# soon as a task ends (POST /api/map-stitch/discard), and that route only deletes files with this
+# source, so it cannot be used to remove a user's ordinary uploads.
+MAP_STITCH_REF_SOURCE = "map-stitch-ref"
+_UPLOAD_PURPOSE_SOURCES = {"": "upload", MAP_STITCH_REF_SOURCE: MAP_STITCH_REF_SOURCE}
+
+
 def _save_uploaded_media(
     category: str,
     filename: str,
@@ -83,6 +90,7 @@ def _save_uploaded_media(
     original_name: str = "",
     content_type: str = "",
     kind: str = "",
+    source: str = "upload",
 ) -> dict:
     try:
         stored = save_media_fileobj(
@@ -94,6 +102,7 @@ def _save_uploaded_media(
             content_type=content_type,
             kind=kind,
             sha256=sha256,
+            source=source,
         )
     finally:
         fileobj.close()
@@ -112,7 +121,14 @@ async def download_output(url: str, name: str = "", inline: bool = False):
 
 
 @router.post("/api/ai/upload")
-async def upload_ai_reference(files: List[UploadFile] = File(...)):
+async def upload_ai_reference(files: List[UploadFile] = File(...), purpose: str = Form("")):
+    # ``purpose`` is optional. Without it the upload is stored exactly as before. An unknown value is
+    # rejected instead of silently ignored, so a typo cannot create files the cleanup route would skip.
+    # Called directly (not through FastAPI) the default is a Form object, not a string.
+    purpose = purpose.strip() if isinstance(purpose, str) else ""
+    if purpose not in _UPLOAD_PURPOSE_SOURCES:
+        raise HTTPException(status_code=422, detail="不支持的上传用途")
+    source = _UPLOAD_PURPOSE_SOURCES[purpose]
     uploaded = []
     image_exts = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
     video_exts = {".mp4", ".webm", ".mov", ".m4v"}
@@ -183,6 +199,7 @@ async def upload_ai_reference(files: List[UploadFile] = File(...)):
             original_name=file.filename or filename,
             content_type=file.content_type or "",
             kind=kind,
+            source=source,
         )
         item = {
             "url": entry.get("url") or file_preview_url(entry.get("file_id") or ""),

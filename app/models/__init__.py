@@ -470,6 +470,18 @@ class StorageBatchDeletePayload(BaseModel):
     file_ids: List[str] = Field(default_factory=list, max_length=500)
 
 
+class MapStitchDiscardResult(BaseModel):
+    task_id: str = Field(min_length=1, max_length=240)
+    file_ids: List[str] = Field(default_factory=list, max_length=20)
+
+
+class MapStitchDiscardPayload(BaseModel):
+    """Files the map stitch page no longer needs: its reference uploads and the results of its tasks."""
+
+    refs: List[str] = Field(default_factory=list, max_length=20)
+    results: List[MapStitchDiscardResult] = Field(default_factory=list, max_length=20)
+
+
 class StorageExportPayload(BaseModel):
     file_ids: List[str] = Field(default_factory=list, max_length=500)
 
