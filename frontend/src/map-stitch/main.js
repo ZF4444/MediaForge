@@ -1,3 +1,4 @@
+import { createStagePreview } from './stage-preview.js';
 import { createIcons, icons } from 'lucide';
 import '@tailwindcss/browser';
 import 'virtual:mediaforge-theme';
@@ -16,7 +17,7 @@ import { createZip } from './zip.js';
 import { cache, lightSettings, mergeLightSettings, packProject, unpackProject } from './project.js';
 import {
   CUSTOM_LAYER_COUNT, DEFAULT_LAYER_PROMPTS, DERIVED_LAYERS, LAYERING_PRESETS, LAYERS, LAYER_LABELS, LAYER_SHORT, PRESET_HINTS, PRESET_LAYERS, layerGenerationPlan, layerGenerationPrompt, layeringPlan, loadPromptSettings, savePromptSettings,
-  DEFAULT_MEMORY_LIMIT_MB, MAX_MEMORY_LIMIT_MB, MIN_MEMORY_LIMIT_MB, loadMemoryLimit, saveMemoryLimit,
+  MAX_MEMORY_LIMIT_MB, MIN_MEMORY_LIMIT_MB, loadMemoryLimit, saveMemoryLimit,
 } from './layers.js';
 import {
   ASPECT_RATIOS, DEFAULT_RATIO, DEFAULT_RESOLUTION, EXPAND_PROMPT, GenerationAborted, MAX_ART_STYLE_LENGTH, MAX_STYLE_REFERENCES, MAP_IMAGE_FORMATS, PERSPECTIVES, aspectOf, basePrompt, expandPrompt, fetchResult,
@@ -31,7 +32,7 @@ const $ = id => document.getElementById(id);
 const refreshIcons = (root = document) => createIcons({ icons, root });
 const MIN_ZOOM = 0.05;
 const MAX_ZOOM = 8;
-let memoryLimitMb = loadMemoryLimit();   // 设置里可改，默认 4096 MB
+let memoryLimitMb = loadMemoryLimit();   // 默认 4096 MB
 const AUTOSAVE_DELAY = 1500;
 
 // ---------------------------------------------------------------- state
@@ -113,8 +114,7 @@ const tileOf = key => (key === CENTER_KEY ? CENTER_TILE : state.tiles[key]);
 
 /**
  * The stacking order, bottom first, always reconciled with the tiles that exist: tiles created since
- * the last move (扩展, 全自动扩图) are appended on top, deleted ones drop out, the centre image starts
- * at the bottom. The result is stored back so a later move starts from the same order.
+ * the last move (扩展, 自动扩图) go below the existing stack. The centre image defaults to the top.
  */
 function stackKeys() {
   const keys = Object.keys(allTiles());
@@ -204,11 +204,57 @@ function memoryMb() {
 const stageEl = $('stage');
 const viewportEl = $('viewport');
 const sidebarEl = document.querySelector('.ms-float-actions');
+const leftToolsEl = document.querySelector('.ms-left-tools');
+const memoryCardEl = $('memoryCard');
+
+const updateStagePreview = createStagePreview();
+const stageImages = [];
+let originalDisplay = localStorage.getItem('map-stitch-display-quality') === 'original';
+let previewTimer;
+let wheelFrame;
+let featherBeforeRender;
+const originalFeatherJobs = [];
+
+function stageImageAttribute(key, layer, entry, rect, feather, originalUrl) {
+  const identity = escapeHtml(JSON.stringify([layer, key, entry.url]));
+  const attribute = `data-stage-image="${identity}"`;
+  if (originalDisplay) return `${attribute} src="${originalUrl()}"`;
+  const index = stageImages.push({ entry, rect, feather }) - 1;
+  return `${attribute} data-preview-index="${index}"`;
+}
+
+function refreshStagePreviews(upgrade = false) {
+  const items = [];
+  let upgradeBudget = 32 * 1024 * 1024;
+  const viewportWidth = viewportEl.clientWidth;
+  const viewportHeight = viewportEl.clientHeight;
+  for (const image of stageEl.querySelectorAll('[data-preview-index]')) {
+    const item = stageImages[Number(image.dataset.previewIndex)];
+    const { rect } = item;
+    const x = state.pan.x + rect.left * state.zoom;
+    const y = state.pan.y + rect.top * state.zoom;
+    const width = rect.width * state.zoom;
+    const height = rect.height * state.zoom;
+    const visible = x + width > 0 && y + height > 0 && x < viewportWidth && y < viewportHeight;
+    const pixels = Math.max(width, height) * devicePixelRatio;
+    const target = pixels > 2048 ? 4096 : 2048;
+    const size = upgrade && visible && pixels > 1024 && target ** 2 <= upgradeBudget ? target : 1024;
+    if (size > 1024) upgradeBudget -= size ** 2;
+    items.push({ ...item, image, size });
+  }
+  return updateStagePreview(items);
+}
+
+function scheduleStagePreviews() {
+  clearTimeout(previewTimer);
+  if (!originalDisplay && !featherBeforeRender) previewTimer = setTimeout(() => refreshStagePreviews(true), 150);
+}
 
 function applyTransform() {
   stageEl.style.transform = `translate(${state.pan.x}px, ${state.pan.y}px) scale(${state.zoom})`;
   stageEl.style.setProperty('--ms-zoom', String(state.zoom));
   positionSelectedCard();
+  scheduleStagePreviews();
 }
 
 function positionSelectedCard() {
@@ -226,8 +272,22 @@ function positionSelectedCard() {
   const inset = 8;
   const centerX = tile.left + tile.width / 2;
   const centerY = tile.top + tile.height / 2;
-  const x = clamp(centerX, viewport.left + width / 2 + inset, right - width / 2 - inset);
-  const y = clamp(centerY, viewport.top + height / 2 + inset, viewport.bottom - height / 2 - inset);
+  const minX = viewport.left + width / 2 + inset;
+  const maxX = right - width / 2 - inset;
+  const minY = viewport.top + height / 2 + inset;
+  const maxY = viewport.bottom - height / 2 - inset;
+  let x = clamp(centerX, minX, Math.max(minX, maxX));
+  let y = clamp(centerY, minY, Math.max(minY, maxY));
+  const tools = leftToolsEl.getBoundingClientRect();
+  const memory = memoryCardEl.getBoundingClientRect();
+  const above = Math.min(tools.top, memory.top) - height / 2 - inset;
+  const beside = Math.max(tools.right, memory.right) + width / 2 + inset;
+  if (x < beside && y > above) {
+    const canMoveAbove = above >= minY;
+    const canMoveBeside = beside <= maxX;
+    if (canMoveAbove && (!canMoveBeside || y - above <= beside - x)) y = above;
+    else if (canMoveBeside) x = beside;
+  }
   card.style.left = `calc(50% + ${(x - centerX) / state.zoom}px)`;
   card.style.top = `calc(50% + ${(y - centerY) / state.zoom}px)`;
 }
@@ -238,7 +298,7 @@ const busyText = key => runtime.taskStatus.get(`layers:${key}`) || runtime.taskS
 
 /** Cross-shaped feather controls: left click raises a side by 5%, right click lowers it. */
 function featherControls(key) {
-  const feather = featherFor(key);
+  const feather = featherBeforeRender ? normalizeFeather(featherBeforeRender[key]) : featherFor(key);
   const k = escapeHtml(key);
   const open = featherSides(key);
   // A side with nothing under it cannot show anything, so it cannot be changed. A value set earlier
@@ -275,7 +335,8 @@ function actionsHtml(key) {
   const rows = state.activeLayer === 'overall' && center ? centerRows : state.activeLayer === 'overall'
     ? [
       btn('tile-upload', '上传', { disabled: busy }),
-      btn('tile-template', '下载', { primary: true, disabled: busy }),
+      ...(done ? [btn('tile-layer-download', '下载结果', { primary: true })] : []),
+      btn('tile-template', '下载模板', { primary: !done, disabled: busy }),
       btn('tile-generate', busy ? '生成中…' : 'AI生成', { disabled: busy }),
       ...(done
         ? [btn('tile-expand', '扩展'), btn('tile-layering', '分层生产', { disabled: busy }), btn('tile-remove', '卸载图片', { danger: true })]
@@ -329,7 +390,48 @@ function labelHtml(key, tile) {
   return `<span class="ms-tile-label">${center ? '主图' : escapeHtml(labelForTile(tile))}${action}<small>${hint}</small></span>`;
 }
 
-function render() {
+function updateBorderControls() {
+  viewportEl.classList.toggle('ms-hide-borders', state.hideBorders);
+  const button = $('bordersBtn');
+  button.title = state.hideBorders ? '显示边框' : '隐藏边框';
+  button.setAttribute('aria-pressed', String(!state.hideBorders));
+  const icon = state.hideBorders ? 'square-dashed' : 'square';
+  if (button.dataset.icon !== icon) {
+    button.dataset.icon = icon;
+    button.innerHTML = `<i data-lucide="${icon}" class="w-4 h-4"></i>`;
+    refreshIcons(button);
+  }
+  stageEl.querySelectorAll('.ms-feather-borders').forEach(button => {
+    button.setAttribute('aria-pressed', String(state.hideBorders));
+  });
+}
+
+function replaceStageContent(html) {
+  const previous = new Map([...stageEl.querySelectorAll('[data-stage-image]')]
+    .map(image => [image.dataset.stageImage, image]));
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  for (const next of template.content.querySelectorAll('[data-stage-image]')) {
+    const image = previous.get(next.dataset.stageImage);
+    if (!image) continue;
+    // Keep the loaded image visible while the new quality or feathered preview is prepared.
+    delete image.dataset.previewRequest;
+    delete image.dataset.previewIndex;
+    for (const attribute of [...image.attributes]) {
+      if (attribute.name !== 'src' && attribute.name !== 'data-preview-shown') image.removeAttribute(attribute.name);
+    }
+    for (const attribute of next.attributes) {
+      if (image.getAttribute(attribute.name) !== attribute.value) image.setAttribute(attribute.name, attribute.value);
+    }
+    next.replaceWith(image);
+  }
+  stageEl.replaceChildren(template.content);
+}
+
+function render(waitForImages = false) {
+  stageImages.length = 0;
+  originalFeatherJobs.length = 0;
+  $('displayQualityBtn').setAttribute('aria-pressed', String(originalDisplay));
   const info = stageInfo();
   $('emptyHint').classList.toggle('hidden', Boolean(info));
   $('perspectiveSelect').disabled = Boolean(info);
@@ -344,8 +446,7 @@ function render() {
   }
   document.querySelectorAll('[data-ms-need="source"]').forEach(el => { el.disabled = !info; });
   updateTaskInfo();
-  viewportEl.classList.toggle('ms-hide-borders', state.hideBorders);
-  $('bordersBtn').innerHTML = state.hideBorders ? '显示<br>边框' : '隐藏<br>边框';
+  updateBorderControls();
   // The eye button (bottom left) shows or hides every tile card, as on the original page.
   const eye = $('eyeBtn');
   const eyeText = state.hideCards ? '显示全部卡片' : '隐藏全部卡片';
@@ -367,6 +468,7 @@ function render() {
   layerAll.textContent = '全部分层生成';
   if (!info) {
     stageEl.innerHTML = '';
+    updateStagePreview([]);
     stageEl.style.width = '0px';
     stageEl.style.height = '0px';
     updateStats();
@@ -394,8 +496,10 @@ function render() {
     let image = '';
     // In 叠加显示 the images are drawn by the preview layer instead (see overlayHtml).
     if (entry && !state.overlay) {
-      const src = state.activeLayer === 'overall' && hasFeather(feather) ? featheredUrl(key, entry, rect, feather) : entry.url;
-      image = `<img class="ms-tile-img" data-ms-layer-img="${state.activeLayer}" src="${src}" alt="" draggable="false">`;
+      const applyFeather = state.activeLayer === 'overall' && hasFeather(feather);
+      const source = stageImageAttribute(key, state.activeLayer, entry, rect, applyFeather ? feather : {}, () =>
+        applyFeather ? featheredUrl(key, entry, rect, feather) : entry.url);
+      image = `<img class="ms-tile-img" data-ms-layer-img="${state.activeLayer}" ${source} alt="" draggable="false">`;
     }
     let overlay = '';
     if (state.showLevels) {
@@ -415,10 +519,23 @@ function render() {
     }
   }
   if (cards.length) parts.push(`<div class="ms-cards">${cards.join('')}</div>`);
-  stageEl.innerHTML = parts.join('');
+  replaceStageContent(parts.join(''));
+  const previews = refreshStagePreviews(true);
   if (stageEl.querySelector('[data-lucide]')) refreshIcons(stageEl);
-  applyTransform();
   updateStats();
+  applyTransform();
+  if (waitForImages) {
+    const images = [...stageEl.querySelectorAll('[data-stage-image]')];
+    return Promise.all([previews, ...originalFeatherJobs]).then(results => {
+      if (results.includes(false)) throw new Error('羽化预览生成失败');
+      return Promise.all(images.map(image => {
+        if (image.dataset.previewRequest && image.dataset.previewRequest !== image.dataset.previewShown) {
+          throw new Error('羽化预览生成失败');
+        }
+        return image.decode();
+      }));
+    });
+  }
 }
 
 /**
@@ -437,52 +554,58 @@ function overlayHtml(info) {
       if (!item || state.hiddenTiles[key]) return '';
       const rect = tileRect(tile, info);
       const feather = featherFor(key);
-      const src = hasFeather(feather) ? featheredUrl(key, item, rect, feather, layer) : item.url;
-      return `<img class="ms-overlay-tile" data-ms-overlay-tile="${escapeHtml(key)}" src="${src}" alt="" draggable="false" style="left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:${rect.height}px">`;
+      const source = stageImageAttribute(key, layer, item, rect, feather, () =>
+        hasFeather(feather) ? featheredUrl(key, item, rect, feather, layer) : item.url);
+      return `<img class="ms-overlay-tile" data-ms-overlay-tile="${escapeHtml(key)}" ${source} alt="" draggable="false" style="left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:${rect.height}px">`;
     }).join('');
     return `<div class="ms-overlay-layer" data-ms-overlay-layer="${layer}">${items}</div>`;
   }).join('');
   return `<div class="ms-overlay" aria-label="全图层叠加预览">${layers}</div>`;
 }
 
-// Feathered previews, one entry per tile and layer:
-//   { id, url }          the preview for the parameters `id` is ready (a blob URL)
-//   { id, url, ready }   `ready` false: `id` is being rendered; `url` (if any) is the previous result
-// Rendering used to be synchronous (draw, read pixels, toDataURL) and froze the page for about a
-// second per click on a 4K tile. Now a click only records the new parameters and returns; the pixels
-// are computed in the next task and the PNG is encoded off the main thread by toBlob. Until then the
-// tile keeps showing its previous preview (or the plain image), and the finished blob is swapped into
-// the <img> in place. A newer click makes the older job skip its work.
+// Retain the previous preview until the replacement is encoded.
 const featherCache = new Map();
+let originalFeatherQueue = Promise.resolve();
 
 function featheredUrl(key, entry, rect, feather, layer = 'overall') {
   const id = `${entry.url}|${Math.round(rect.width)}|${Math.round(rect.height)}|${feather.top}|${feather.right}|${feather.bottom}|${feather.left}`;
   const cacheKey = `${layer}|${key}`;
   const cached = featherCache.get(cacheKey);
-  if (cached?.id === id) return cached.url || entry.url;
+  if (cached?.id === id) {
+    if (cached.job) originalFeatherJobs.push(cached.job);
+    return cached.url || entry.url;
+  }
   // Only a preview of the same source image is a fair stand-in; after a replaced image show the plain one.
   const stand = cached?.url && cached.sourceUrl === entry.url ? cached.url : '';
-  featherCache.set(cacheKey, { id, url: stand, sourceUrl: entry.url, ready: false });
-  renderFeatherPreview(cacheKey, id, entry, rect, feather);
+  const job = originalFeatherQueue.then(() => renderFeatherPreview(cacheKey, id, entry, rect, feather));
+  originalFeatherQueue = job;
+  featherCache.set(cacheKey, { id, url: stand, job });
+  originalFeatherJobs.push(job);
   return stand || entry.url;
 }
 
-function renderFeatherPreview(cacheKey, id, entry, rect, feather) {
+async function renderFeatherPreview(cacheKey, id, entry, rect, feather) {
   const session = runtime.session;
   const stale = () => featherCache.get(cacheKey)?.id !== id || session !== runtime.session;
-  // setTimeout 0: the click handler and the first paint finish before the pixel work starts.
-  setTimeout(() => {
-    if (stale()) return;
-    const canvas = featheredCanvas(entry.image, rect.width, rect.height, feather);
-    canvas.toBlob(blob => {
-      canvas.width = canvas.height = 0;
-      if (!blob || stale()) return;
-      const previous = featherCache.get(cacheKey);
-      if (previous.url && previous.url !== entry.url) URL.revokeObjectURL(previous.url);
-      featherCache.set(cacheKey, { id, url: URL.createObjectURL(blob), sourceUrl: entry.url, ready: true });
-      applyFeatherPreview(cacheKey);
-    }, 'image/png');
-  }, 0);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  if (stale()) return true;
+  let canvas;
+  try {
+    canvas = featheredCanvas(entry.image, rect.width, rect.height, feather);
+    const blob = await canvasToBlob(canvas);
+    if (stale()) return true;
+    const previous = featherCache.get(cacheKey);
+    if (previous.url) URL.revokeObjectURL(previous.url);
+    featherCache.set(cacheKey, { id, url: URL.createObjectURL(blob), sourceUrl: entry.url });
+    applyFeatherPreview(cacheKey);
+    return true;
+  } catch (error) {
+    if (!stale()) featherCache.set(cacheKey, { url: featherCache.get(cacheKey).url, sourceUrl: entry.url });
+    console.warn('地图羽化生成失败', error);
+    return false;
+  } finally {
+    if (canvas) canvas.width = canvas.height = 0;
+  }
 }
 
 /** Swap a finished preview into the <img> that shows it, without re-rendering the whole stage. */
@@ -494,7 +617,7 @@ function applyFeatherPreview(cacheKey) {
     ? `[data-ms-overlay-layer="${layer}"] [data-ms-overlay-tile="${CSS.escape(key)}"]`
     : state.activeLayer === layer ? `[data-ms-tile="${CSS.escape(key)}"] .ms-tile-img` : '';
   const img = selector && stageEl.querySelector(selector);
-  if (img) img.src = url;
+  if (img && originalDisplay) img.src = url;
 }
 
 /** Drop every cached feathered image of a tile (all layers). */
@@ -539,7 +662,7 @@ function updateTaskInfo() {
   const expanding = runtime.auto.kind === 'expand';
   const draining = expanding && runtime.auto.stop;
   $('genStatusText').textContent = draining ? '正在接收本轮结果…' : total ? `正在生成 ${total} 块` : '自动扩图中';
-  $('autoLabel').textContent = draining ? '等待本轮完成' : expanding ? '停止自动扩图' : '全自动扩图';
+  $('autoLabel').textContent = draining ? '等待本轮完成' : expanding ? '停止自动扩图' : '自动扩图';
   $('autoBtn').disabled = !state.source || draining || (runtime.auto.running && !expanding);
   $('genStopBtn').textContent = expanding ? '停止自动扩图' : '取消生成';
   $('genStopBtn').disabled = draining;
@@ -561,7 +684,10 @@ function zoomAt(factor, cx, cy) {
   const ratio = next / state.zoom;
   state.pan = { x: cx - (cx - state.pan.x) * ratio, y: cy - (cy - state.pan.y) * ratio };
   state.zoom = next;
-  applyTransform();
+  if (!wheelFrame) wheelFrame = requestAnimationFrame(() => {
+    wheelFrame = 0;
+    applyTransform();
+  });
 }
 
 // ---------------------------------------------------------------- source/tile management
@@ -1570,7 +1696,6 @@ $('tileArtInput').addEventListener('input', () => { $('tileArtCount').textConten
 // ---------------------------------------------------------------- settings
 function openSettings() {
   $('settingsExpand').value = prompts.expand;
-  $('settingsMemoryLimit').value = memoryLimitMb;
   $('settingsLayers').innerHTML = DERIVED_LAYERS.map(layer => {
     const placeholder = DEFAULT_LAYER_PROMPTS[layer] ? '留空则使用默认提示词' : '留空则不生成';
     // 其他层的默认值是空，恢复默认即清空（不生成该层）。
@@ -1581,15 +1706,20 @@ function openSettings() {
   $('settingsDialog').showModal();
 }
 
-function saveSettings() {
-  const limit = Number($('settingsMemoryLimit').value);
+function updateMemoryLimit() {
+  const input = $('memoryLimitInput');
+  const limit = input.valueAsNumber;
   if (!Number.isInteger(limit) || limit < MIN_MEMORY_LIMIT_MB || limit > MAX_MEMORY_LIMIT_MB) {
+    input.value = memoryLimitMb;
     toast(`内存限制需为 ${MIN_MEMORY_LIMIT_MB}–${MAX_MEMORY_LIMIT_MB} MB 之间的整数`, 'error');
     return;
   }
   memoryLimitMb = limit;
   saveMemoryLimit(limit);
   updateStats();
+}
+
+function saveSettings() {
   prompts.expand = $('settingsExpand').value.trim() || EXPAND_PROMPT;
   for (const field of document.querySelectorAll('[data-ms-layer-prompt]')) {
     const layer = field.dataset.msLayerPrompt;
@@ -1599,7 +1729,7 @@ function saveSettings() {
   savePromptSettings(prompts);
   $('settingsDialog').close();
   render();
-  toast('设置已保存', 'success');
+  toast('提示词已保存', 'success');
 }
 
 // ---------------------------------------------------------------- custom layering
@@ -1762,6 +1892,58 @@ async function downloadTemplate(key) {
   } catch (error) { toast(errorText(error), 'error'); }
 }
 
+function selectAutoFeather(value) {
+  for (const button of $('autoFeatherValue').querySelectorAll('[data-ms-value]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.msValue === value));
+  }
+}
+
+async function renderFeatherChange(next) {
+  if (featherBeforeRender) return false;
+  const progress = $('featherProgress');
+  featherBeforeRender = state.feathers;
+  clearTimeout(previewTimer);
+  progress.showModal();
+  // Give the loading indicator a frame before starting the pixel work.
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  state.feathers = next;
+  let completed = false;
+  try {
+    await render(true);
+    completed = true;
+    markSettingsDirty();
+  } catch (error) {
+    state.feathers = featherBeforeRender;
+    toast(errorText(error), 'error');
+  } finally {
+    featherBeforeRender = undefined;
+    render();
+    progress.close();
+  }
+  return completed;
+}
+
+async function applyAutoFeather() {
+  const value = Number($('autoFeatherValue').querySelector('[aria-pressed="true"]')?.dataset.msValue);
+  if (!state.source || ![0, 5].includes(value)) return;
+  const order = stackKeys();
+  const tiles = allTiles();
+  const next = {};
+  const hasVisibleBackdrop = key => hasOverall(key) && !state.hiddenTiles[key];
+  for (const key of order) {
+    if (!hasOverall(key)) continue;
+    const sides = featherSidesWithBackdrop(order, tiles, hasVisibleBackdrop, key);
+    next[key] = {
+      top: sides.top ? value : 0,
+      right: sides.right ? value : 0,
+      bottom: sides.bottom ? value : 0,
+      left: sides.left ? value : 0,
+    };
+  }
+  $('autoFeatherDialog').close();
+  if (await renderFeatherChange(next)) toast(`已应用 ${value}% 自动羽化`, 'success');
+}
+
 async function handleAction(action, target) {
   const key = target.dataset.msKey || state.selectedKey;
   // "tile-layer:surface" style actions carry their argument after the colon.
@@ -1780,6 +1962,12 @@ async function handleAction(action, target) {
       if (!sourceFormat()) { toast('主图尺寸不符合 Banana3 的 4K 或 8K 画幅，请重新导入主图', 'error'); break; }
       if (!guardGeneration() || !confirmExpansionPerspective($('autoPerspective').value)) break;
       $('autoDialog').close(); await autoExpand(); break;
+    case 'open-auto-feather':
+      selectAutoFeather('5');
+      $('autoFeatherDialog').showModal();
+      break;
+    case 'select-auto-feather': selectAutoFeather(target.dataset.msValue); break;
+    case 'apply-auto-feather': await applyAutoFeather(); break;
     case 'auto-expand': toggleAutoExpand(); break;
     case 'open-cache': refreshCacheInfo(); $('cacheDialog').showModal(); break;
     case 'close-cache': $('cacheDialog').close(); break;
@@ -1822,7 +2010,7 @@ async function handleAction(action, target) {
     case 'run-base-generate': await runBaseGenerate(); break;
     case 'use-base-generate': await useBaseGenerate(); break;
     case 'fit': fitView(); break;
-    case 'toggle-borders': state.hideBorders = !state.hideBorders; render(); markSettingsDirty(); break;
+    case 'toggle-borders': state.hideBorders = !state.hideBorders; updateBorderControls(); markSettingsDirty(); break;
     case 'toggle-levels': state.showLevels = !state.showLevels; render(); break;
     case 'toggle-cards': state.hideCards = !state.hideCards; render(); break;
     case 'tile-stack-up': moveTile(key, 'up'); break;
@@ -1841,7 +2029,10 @@ async function handleAction(action, target) {
     case 'pick-tile-perspective': if (!state.perspective) { tileDialog.perspective = target.dataset.msValue; syncTileDialog(); } break;
     case 'tile-layer-download': {
       const item = imageFor(key, state.activeLayer);
-      if (item) downloadBlob(item.blob, `${projectName()}_${safeName(key)}_${state.activeLayer}.png`);
+      if (item) {
+        const name = state.activeLayer === 'overall' ? item.name : `${projectName()}_${safeName(key)}_${state.activeLayer}.png`;
+        downloadBlob(item.blob, name);
+      }
       break;
     }
     case 'tile-layer-remove': {
@@ -1854,7 +2045,6 @@ async function handleAction(action, target) {
     case 'close-settings': $('settingsDialog').close(); break;
     case 'save-settings': saveSettings(); break;
     case 'reset-expand-prompt': $('settingsExpand').value = EXPAND_PROMPT; break;
-    case 'reset-memory-limit': $('settingsMemoryLimit').value = DEFAULT_MEMORY_LIMIT_MB; break;
     case 'reset-layer-prompt': $(`settingsLayer-${target.dataset.msValue}`).value = DEFAULT_LAYER_PROMPTS[target.dataset.msValue] ?? ''; break;
     case 'close-layering': $('layeringDialog').close(); break;
     case 'pick-layering-preset': layering.preset = target.dataset.msValue; syncLayering(); break;
@@ -1906,10 +2096,9 @@ function nudgeFeather(key, side, delta) {
   if (delta > 0 && !featherSides(key)[side]) { toast('这一边下方没有可露出的图片，羽化不会有效果', 'info'); return; }
   const next = normalizeFeather(state.feathers[key]);
   next[side] = clamp(next[side] + delta, 0, MAX_FEATHER);
-  state.feathers[key] = next;
-  render();
-  markSettingsDirty();
+  void renderFeatherChange({ ...state.feathers, [key]: next });
 }
+$('featherProgress').addEventListener('cancel', event => event.preventDefault());
 stageEl.addEventListener('click', event => {
   const button = event.target.closest('[data-ms-feather]');
   if (button) { event.stopPropagation(); nudgeFeather(button.dataset.msKey, button.dataset.msFeather, FEATHER_STEP); }
@@ -1963,6 +2152,11 @@ viewportEl.addEventListener('pointerup', event => {
   } else markSettingsDirty();
 });
 viewportEl.addEventListener('contextmenu', event => event.preventDefault());
+$('displayQualityBtn').addEventListener('click', () => {
+  originalDisplay = !originalDisplay;
+  localStorage.setItem('map-stitch-display-quality', originalDisplay ? 'original' : 'preview');
+  render();
+});
 viewportEl.addEventListener('wheel', event => {
   event.preventDefault();
   const box = viewportEl.getBoundingClientRect();
@@ -1986,6 +2180,8 @@ viewportEl.addEventListener('drop', event => {
 
 $('modelSelect').addEventListener('change', event => { runtime.modelId = event.target.value; });
 $('perspectiveSelect').addEventListener('change', event => { if (!state.source && event.target.value) generateState.perspective = event.target.value; });
+$('memoryLimitInput').value = memoryLimitMb;
+$('memoryLimitInput').addEventListener('change', updateMemoryLimit);
 $('batchSelect').addEventListener('change', event => { state.batch = concurrencyOf(event.target.value); markSettingsDirty(); });
 $('hOverlap').addEventListener('input', event => { state.hOverlap = Number(event.target.value); $('hOverlapValue').textContent = `${state.hOverlap}%`; markSettingsDirty(); });
 $('vOverlap').addEventListener('input', event => { state.vOverlap = Number(event.target.value); $('vOverlapValue').textContent = `${state.vOverlap}%`; markSettingsDirty(); });

@@ -80,18 +80,23 @@
                         <option value="4" selected>4 块</option><option value="8">8 块</option>
                     </select>
                 </label>
+                <label><span>内存限制（MB）</span>
+                    <input id="memoryLimitInput" class="size-select" type="number" min="512" max="32768" step="1" value="4096" inputmode="numeric" title="默认 4096 MB。超过限制后暂停生成和自动扩图。">
+                </label>
             </div>
-            <button id="settingsBtn" type="button" class="ms-side-btn" data-ms-action="open-settings"><i data-lucide="settings" class="w-4 h-4"></i>设置</button>
-            <button id="autoBtn" type="button" class="ms-side-btn" data-ms-action="auto-expand" data-ms-need="source"><i data-lucide="maximize" class="w-4 h-4"></i><span id="autoLabel">全自动扩图</span></button>
+            <button id="displayQualityBtn" type="button" class="ms-side-btn" aria-pressed="false"><i data-lucide="image" class="w-4 h-4"></i>原图显示</button>
+            <button id="settingsBtn" type="button" class="ms-side-btn" data-ms-action="open-settings"><i data-lucide="message-square" class="w-4 h-4"></i>提示词</button>
+            <button id="autoBtn" type="button" class="ms-side-btn" data-ms-action="auto-expand" data-ms-need="source"><i data-lucide="maximize" class="w-4 h-4"></i><span id="autoLabel">自动扩图</span></button>
+            <button type="button" class="ms-side-btn" data-ms-action="open-auto-feather" data-ms-need="source"><i data-lucide="feather" class="w-4 h-4"></i>自动羽化</button>
+            <button type="button" class="ms-side-btn" data-ms-action="open-cache"><i data-lucide="database" class="w-4 h-4"></i>本地缓存</button>
             <button type="button" class="ms-side-btn" data-ms-action="pick-project"><i data-lucide="upload" class="w-4 h-4"></i>加载状态</button>
-            <button type="button" class="ms-side-btn" data-ms-action="open-cache">本地缓存</button>
             <button type="button" class="ms-side-btn" data-ms-action="save-project" data-ms-need="source"><i data-lucide="download" class="w-4 h-4"></i>保存状态</button>
             <button id="layerAllBtn" type="button" class="ms-side-btn hidden" data-ms-action="generate-layer-all" data-ms-need="source"></button>
         </aside>
 
         <!-- 左下悬浮按钮 -->
         <div class="ms-left-tools">
-            <button id="bordersBtn" type="button" class="ms-tool-btn" data-ms-action="toggle-borders" title="隐藏或显示边框">隐藏<br>边框</button>
+            <button id="bordersBtn" type="button" class="ms-tool-btn" data-ms-action="toggle-borders" title="隐藏边框" aria-label="显示边框" aria-pressed="true"><i data-lucide="square" class="w-4 h-4"></i></button>
             <!-- 与原站一致：眼睛按钮隐藏或显示所有图块上的操作卡片 -->
             <button id="eyeBtn" type="button" class="ms-tool-btn" data-ms-action="toggle-cards" data-ms-need="source" title="隐藏全部卡片" aria-label="隐藏全部卡片" aria-pressed="false"><i data-lucide="eye-off" class="w-4 h-4"></i></button>
             <!-- 层级显示：隐藏所有操作卡片，在每个图块上显示大号层级数字（1 为最底层） -->
@@ -111,10 +116,10 @@
         </div>
     </div>
 
-    <!-- 全自动扩图 -->
+    <!-- 自动扩图 -->
     <dialog id="autoDialog" class="ms-dialog ms-dialog-narrow">
         <form method="dialog" class="ms-dialog-body">
-            <h2 class="ms-dialog-title">全自动扩图</h2>
+            <h2 class="ms-dialog-title">自动扩图</h2>
             <p class="ms-note">优先生成已有参考图最多侧的区域。每轮生成数量取右侧的「同时生成」。</p>
             <label id="autoPerspectiveField" class="ms-field"><span>扩图视角</span><select id="autoPerspective" class="size-select">
                 <option value="">请选择</option><option value="topdown">俯视</option><option value="isometric">45° 等距</option><option value="side">横版</option>
@@ -126,6 +131,32 @@
                 <button type="button" class="glass-btn ms-primary" data-ms-action="run-auto"><i data-lucide="play" class="w-4 h-4 text-yellow-400"></i><span>开始自动扩图</span></button>
             </div>
         </form>
+    </dialog>
+
+    <dialog id="autoFeatherDialog" class="ms-dialog ms-dialog-narrow" aria-labelledby="autoFeatherTitle">
+        <form method="dialog" class="ms-dialog-body">
+            <h2 id="autoFeatherTitle" class="ms-dialog-title">自动羽化</h2>
+            <div class="ms-field">
+                <span id="autoFeatherLabel" class="ms-label">羽化值</span>
+                <div id="autoFeatherValue" class="ms-seg" role="group" aria-labelledby="autoFeatherLabel">
+                    <button type="button" class="ms-seg-btn" data-ms-action="select-auto-feather" data-ms-value="0" aria-pressed="false">0%</button>
+                    <button type="button" class="ms-seg-btn" data-ms-action="select-auto-feather" data-ms-value="5" aria-pressed="true">5%</button>
+                </div>
+            </div>
+            <p class="ms-note">0% 清除羽化。5% 在重叠边缘形成较窄的过渡，适合已基本对齐的图块。</p>
+            <p class="ms-note">确认后会覆盖所有图块的羽化设置。有底图可露出的边采用所选值，其余边设为 0%。</p>
+            <div class="ms-dialog-actions">
+                <button type="submit" class="ms-btn">取消</button>
+                <button type="button" class="glass-btn ms-primary" data-ms-action="apply-auto-feather">确认</button>
+            </div>
+        </form>
+    </dialog>
+
+    <dialog id="featherProgress" class="ms-dialog ms-feather-progress" aria-labelledby="featherProgressLabel">
+        <div class="ms-feather-status" role="status">
+            <span class="ms-feather-spinner" aria-hidden="true"></span>
+            <span id="featherProgressLabel">正在羽化…</span>
+        </div>
     </dialog>
 
     <!-- 本地缓存 -->
@@ -143,12 +174,13 @@
     </dialog>
 
     <!-- 使用说明 -->
-    <dialog id="helpDialog" class="ms-dialog ms-dialog-narrow">
+    <dialog id="helpDialog" class="ms-dialog ms-dialog-help" aria-labelledby="helpTitle">
         <form method="dialog" class="ms-dialog-body">
-            <h2 class="ms-dialog-title">地图扩展使用说明</h2>
+            <h2 id="helpTitle" class="ms-dialog-title">地图扩展使用说明</h2>
             <p class="ms-note">先上传主图，周围会自动出现四个空框。滚轮缩放画布，按住鼠标中键或右键拖动。需要更清爽地检查拼接效果时，点击左下角眼睛按钮隐藏或显示块上的操作卡片。</p>
             <p id="sourceFormats" class="ms-note"></p>
             <p class="ms-note">点击周围图块的「点击激活」，可上传、下载透明重叠模板、AI生成并继续扩展。四个方向的羽化按钮可调整接缝，左键增加、右键减少。</p>
+            <p class="ms-note"><strong>图块叠放顺序</strong>　默认主图在最顶层，扩展图块按创建顺序向下叠放。AI 生成的图块在重叠区域可能损失细节，因此让已有图块覆盖新图块的重叠部分，以保留已有画面的清晰度。</p>
             <p class="ms-note">有整体层图片的图块可打开「分层生产」。在弹窗里选择分层方式，点击「分层生成」一次生成所需图层。切到分层后可上传、下载或卸载当前图层，「叠加显示」可预览所有图层。</p>
             <p class="ms-note">完成后可下载 PNG、分层 PSD，或保存状态 ZIP 以后继续编辑。生成和上传的图片只在生成期间存放在服务端，用完即删，最终只保留在浏览器里。</p>
             <div class="ms-dialog-actions"><button type="button" class="glass-btn ms-primary" data-ms-action="close-help">我知道了</button></div>
@@ -250,16 +282,11 @@
     <dialog id="settingsDialog" class="ms-dialog ms-dialog-settings" aria-labelledby="settingsTitle">
         <form method="dialog" class="ms-dialog-body">
             <button type="button" class="ms-dialog-close" data-ms-action="close-settings" aria-label="关闭"><i data-lucide="x" class="w-4 h-4"></i></button>
-            <h2 id="settingsTitle" class="ms-dialog-title">设置</h2>
+            <h2 id="settingsTitle" class="ms-dialog-title">提示词</h2>
             <div class="ms-field">
                 <div class="ms-field-head"><label class="ms-label" for="settingsExpand">生图提示词</label><button type="button" class="ms-link-btn" data-ms-action="reset-expand-prompt">恢复默认</button></div>
                 <textarea id="settingsExpand" class="transfer-prompt" rows="6"></textarea>
-                <p class="ms-note">「AI生成」和「全自动扩图」用这段提示词补全透明区域，末尾会自动加上当前视角。</p>
-            </div>
-            <div class="ms-field">
-                <div class="ms-field-head"><label class="ms-label" for="settingsMemoryLimit">内存限制（MB）</label><button type="button" class="ms-link-btn" data-ms-action="reset-memory-limit">恢复默认</button></div>
-                <input id="settingsMemoryLimit" class="size-select" type="number" min="512" max="32768" step="256" value="4096" inputmode="numeric">
-                <p class="ms-note">按已解码图片估算（宽×高×4 字节）。超过上限时数值变红，并暂停生成和自动扩图。默认 4096 MB，范围 512–32768。8K 图每张约 255 MB，浏览器实际占用会高于该估算值。</p>
+                <p class="ms-note">「AI生成」和「自动扩图」用这段提示词补全透明区域，末尾会自动加上当前视角。</p>
             </div>
             <div class="ms-settings-group">
                 <span class="ms-label">分层生成提示词</span>

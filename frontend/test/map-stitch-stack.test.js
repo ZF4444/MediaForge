@@ -17,10 +17,10 @@ const fn = name => {
 };
 
 describe('stacking order', () => {
-  it('keeps saved keys that still exist, then appends new ones on top, centre first by default', () => {
-    expect(normalizeStackOrder(undefined, ['0,0', 'a', 'b'])).toEqual(['0,0', 'a', 'b']);
-    expect(normalizeStackOrder(['b', 'ghost', 'a', 'b'], ['0,0', 'a', 'b', 'c'])).toEqual(['b', 'a', '0,0', 'c']);
-    expect(normalizeStackOrder([1, null, 'a'], ['0,0', 'a'])).toEqual(['a', '0,0']);
+  it('preserves saved stacking and puts new tiles below in reverse creation order', () => {
+    expect(normalizeStackOrder(undefined, ['0,0', 'a', 'b'])).toEqual(['b', 'a', '0,0']);
+    expect(normalizeStackOrder(['b', 'ghost', 'a', 'b'], ['0,0', 'a', 'b', 'c'])).toEqual(['c', '0,0', 'b', 'a']);
+    expect(normalizeStackOrder([1, null, 'a'], ['0,0', 'a'])).toEqual(['0,0', 'a']);
   });
 
   it('moves a tile one step among the tiles that count and leaves the others in place', () => {

@@ -142,7 +142,9 @@
         .ms-float-actions {
             position:absolute; right:18px; top:74px; z-index:30; width:148px;
             display:flex; flex-direction:column; gap:10px;
+            max-height:calc(100% - 92px); overflow-y:auto; scrollbar-width:thin;
         }
+        .ms-float-actions > * { flex-shrink:0; }
         .ms-panel {
             padding:8px; border:1px solid var(--line); border-radius:12px;
             background:var(--ms-float); box-shadow:0 8px 20px rgba(0,0,0,.12);
@@ -168,6 +170,7 @@
             box-shadow:0 8px 20px rgba(0,0,0,.1); transition:all .2s var(--easing);
         }
         .ms-side-btn:hover:not(:disabled) { border-color:var(--accent); }
+        .ms-side-btn[aria-pressed="true"] { border-color:var(--accent); color:var(--accent); }
         .ms-side-btn:disabled { opacity:.45; cursor:not-allowed; }
 
         /* ---------------------------------------------------------------- 左下悬浮 */
@@ -355,6 +358,29 @@
         }
 
         /* ---------------------------------------------------------------- 自定义生成与布局编辑器（按原站） */
+        .ms-feather-progress {
+            position:fixed; inset:72px 0 auto; margin:0 auto;
+            width:max-content; max-width:calc(100vw - 32px); border-radius:999px;
+            box-shadow:0 4px 18px rgba(15,23,42,.14);
+        }
+        .ms-feather-progress::backdrop { background:transparent; backdrop-filter:none; }
+        .ms-feather-status {
+            display:flex; align-items:center; gap:8px; padding:8px 14px;
+            font-size:13px; font-weight:600; line-height:20px;
+        }
+        .ms-feather-spinner {
+            width:14px; height:14px; flex:none; border:2px solid var(--line); border-top-color:var(--accent);
+            border-radius:50%; animation:ms-feather-spin .8s linear infinite;
+        }
+        @keyframes ms-feather-spin { to { transform:rotate(360deg); } }
+        @media (prefers-reduced-motion:reduce) { .ms-feather-spinner { animation:none; } }
+
+        .ms-dialog-help { width:min(760px, calc(100vw - 32px)); }
+        .ms-dialog-help .ms-dialog-body { gap:16px; padding:clamp(20px, 4vw, 32px); }
+        .ms-dialog-help .ms-dialog-title { font-size:24px; }
+        .ms-dialog-help .ms-note { color:var(--ms-ink); font-size:16px; line-height:1.75; font-weight:400; }
+        .ms-dialog-help .ms-dialog-actions button { font-size:15px; }
+
         .ms-dialog-generate { width:min(760px, calc(100vw - 32px)); }
         .ms-dialog-body { position:relative; }
         .ms-dialog-close {

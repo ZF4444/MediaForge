@@ -110,7 +110,7 @@ export function boundsOf(tiles, unitW, unitH) {
 
 /**
  * Normalise a saved order against the tiles that exist now: keep saved keys that still exist (once
- * each), then append the missing ones in `keys` order. The centre image goes first by default.
+ * each), then put missing keys below them in reverse creation order. The centre defaults to the top.
  */
 export function normalizeStackOrder(saved, keys) {
   const known = new Set(keys);
@@ -119,8 +119,10 @@ export function normalizeStackOrder(saved, keys) {
   for (const key of Array.isArray(saved) ? saved : []) {
     if (typeof key === 'string' && known.has(key) && !seen.has(key)) { seen.add(key); order.push(key); }
   }
-  for (const key of keys) if (!seen.has(key)) { seen.add(key); order.push(key); }
-  return order;
+  // New tiles go below the existing stack, with the newest at the bottom.
+  const added = [];
+  for (const key of keys) if (!seen.has(key)) { seen.add(key); added.push(key); }
+  return [...added.reverse(), ...order];
 }
 
 /** Tiles that have an image in some layer, bottom to top. `has(key)` tells whether a tile counts. */
