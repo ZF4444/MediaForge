@@ -1,3 +1,4 @@
+import { featherMask } from './feather-mask.js';
 import { createStagePreview } from './stage-preview.js';
 import { createIcons, icons } from 'lucide';
 import '@tailwindcss/browser';
@@ -213,12 +214,11 @@ let originalDisplay = localStorage.getItem('map-stitch-display-quality') === 'or
 let previewTimer;
 let wheelFrame;
 let featherBeforeRender;
-const originalFeatherJobs = [];
 
-function stageImageAttribute(key, layer, entry, rect, feather, originalUrl) {
+function stageImageAttribute(key, layer, entry, rect, feather) {
   const identity = escapeHtml(JSON.stringify([layer, key, entry.url]));
   const attribute = `data-stage-image="${identity}"`;
-  if (originalDisplay) return `${attribute} src="${originalUrl()}"`;
+  if (originalDisplay) return `${attribute} src="${entry.url}"`;
   const index = stageImages.push({ entry, rect, feather }) - 1;
   return `${attribute} data-preview-index="${index}"`;
 }
@@ -430,7 +430,6 @@ function replaceStageContent(html) {
 
 function render(waitForImages = false) {
   stageImages.length = 0;
-  originalFeatherJobs.length = 0;
   $('displayQualityBtn').setAttribute('aria-pressed', String(originalDisplay));
   const info = stageInfo();
   $('emptyHint').classList.toggle('hidden', Boolean(info));
@@ -497,8 +496,7 @@ function render(waitForImages = false) {
     // In 叠加显示 the images are drawn by the preview layer instead (see overlayHtml).
     if (entry && !state.overlay) {
       const applyFeather = state.activeLayer === 'overall' && hasFeather(feather);
-      const source = stageImageAttribute(key, state.activeLayer, entry, rect, applyFeather ? feather : {}, () =>
-        applyFeather ? featheredUrl(key, entry, rect, feather) : entry.url);
+      const source = stageImageAttribute(key, state.activeLayer, entry, rect, applyFeather ? feather : {});
       image = `<img class="ms-tile-img" data-ms-layer-img="${state.activeLayer}" ${source} alt="" draggable="false">`;
     }
     let overlay = '';
@@ -520,14 +518,14 @@ function render(waitForImages = false) {
   }
   if (cards.length) parts.push(`<div class="ms-cards">${cards.join('')}</div>`);
   replaceStageContent(parts.join(''));
+  if (originalDisplay) updateOriginalFeatherMasks(info);
   const previews = refreshStagePreviews(true);
   if (stageEl.querySelector('[data-lucide]')) refreshIcons(stageEl);
   updateStats();
   applyTransform();
   if (waitForImages) {
     const images = [...stageEl.querySelectorAll('[data-stage-image]')];
-    return Promise.all([previews, ...originalFeatherJobs]).then(results => {
-      if (results.includes(false)) throw new Error('羽化预览生成失败');
+    return previews.then(() => {
       return Promise.all(images.map(image => {
         if (image.dataset.previewRequest && image.dataset.previewRequest !== image.dataset.previewShown) {
           throw new Error('羽化预览生成失败');
@@ -554,8 +552,7 @@ function overlayHtml(info) {
       if (!item || state.hiddenTiles[key]) return '';
       const rect = tileRect(tile, info);
       const feather = featherFor(key);
-      const source = stageImageAttribute(key, layer, item, rect, feather, () =>
-        hasFeather(feather) ? featheredUrl(key, item, rect, feather, layer) : item.url);
+      const source = stageImageAttribute(key, layer, item, rect, feather);
       return `<img class="ms-overlay-tile" data-ms-overlay-tile="${escapeHtml(key)}" ${source} alt="" draggable="false" style="left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:${rect.height}px">`;
     }).join('');
     return `<div class="ms-overlay-layer" data-ms-overlay-layer="${layer}">${items}</div>`;
@@ -563,70 +560,12 @@ function overlayHtml(info) {
   return `<div class="ms-overlay" aria-label="全图层叠加预览">${layers}</div>`;
 }
 
-// Retain the previous preview until the replacement is encoded.
-const featherCache = new Map();
-let originalFeatherQueue = Promise.resolve();
-
-function featheredUrl(key, entry, rect, feather, layer = 'overall') {
-  const id = `${entry.url}|${Math.round(rect.width)}|${Math.round(rect.height)}|${feather.top}|${feather.right}|${feather.bottom}|${feather.left}`;
-  const cacheKey = `${layer}|${key}`;
-  const cached = featherCache.get(cacheKey);
-  if (cached?.id === id) {
-    if (cached.job) originalFeatherJobs.push(cached.job);
-    return cached.url || entry.url;
-  }
-  // Only a preview of the same source image is a fair stand-in; after a replaced image show the plain one.
-  const stand = cached?.url && cached.sourceUrl === entry.url ? cached.url : '';
-  const job = originalFeatherQueue.then(() => renderFeatherPreview(cacheKey, id, entry, rect, feather));
-  originalFeatherQueue = job;
-  featherCache.set(cacheKey, { id, url: stand, job });
-  originalFeatherJobs.push(job);
-  return stand || entry.url;
-}
-
-async function renderFeatherPreview(cacheKey, id, entry, rect, feather) {
-  const session = runtime.session;
-  const stale = () => featherCache.get(cacheKey)?.id !== id || session !== runtime.session;
-  await new Promise(resolve => setTimeout(resolve, 0));
-  if (stale()) return true;
-  let canvas;
-  try {
-    canvas = featheredCanvas(entry.image, rect.width, rect.height, feather);
-    const blob = await canvasToBlob(canvas);
-    if (stale()) return true;
-    const previous = featherCache.get(cacheKey);
-    if (previous.url) URL.revokeObjectURL(previous.url);
-    featherCache.set(cacheKey, { id, url: URL.createObjectURL(blob), sourceUrl: entry.url });
-    applyFeatherPreview(cacheKey);
-    return true;
-  } catch (error) {
-    if (!stale()) featherCache.set(cacheKey, { url: featherCache.get(cacheKey).url, sourceUrl: entry.url });
-    console.warn('地图羽化生成失败', error);
-    return false;
-  } finally {
-    if (canvas) canvas.width = canvas.height = 0;
-  }
-}
-
-/** Swap a finished preview into the <img> that shows it, without re-rendering the whole stage. */
-function applyFeatherPreview(cacheKey) {
-  const [layer, key] = cacheKey.split('|');
-  const url = featherCache.get(cacheKey)?.url;
-  if (!url) return;
-  const selector = state.overlay
-    ? `[data-ms-overlay-layer="${layer}"] [data-ms-overlay-tile="${CSS.escape(key)}"]`
-    : state.activeLayer === layer ? `[data-ms-tile="${CSS.escape(key)}"] .ms-tile-img` : '';
-  const img = selector && stageEl.querySelector(selector);
-  if (img && originalDisplay) img.src = url;
-}
-
-/** Drop every cached feathered image of a tile (all layers). */
-function forgetFeather(key) {
-  for (const cacheKey of [...featherCache.keys()]) {
-    if (!cacheKey.endsWith(`|${key}`)) continue;
-    const item = featherCache.get(cacheKey);
-    if (item?.url) URL.revokeObjectURL(item.url);
-    featherCache.delete(cacheKey);
+function updateOriginalFeatherMasks(info) {
+  if (!info || (!state.overlay && state.activeLayer !== 'overall')) return;
+  for (const image of stageEl.querySelectorAll('[data-stage-image]')) {
+    const key = image.dataset.msOverlayTile ?? image.closest('[data-ms-tile]').dataset.msTile;
+    const mask = featherMask(featherFor(key), tileRect(tileOf(key), info));
+    if (image.style.maskImage !== mask) image.style.maskImage = mask;
   }
 }
 
@@ -715,8 +654,6 @@ function clearImages() {
   releaseImage(state.source);
   Object.values(state.tileImages).forEach(releaseImage);
   Object.values(state.layerImages).forEach(items => Object.values(items).forEach(releaseImage));
-  featherCache.forEach(item => { if (item.url) URL.revokeObjectURL(item.url); });
-  featherCache.clear();
 }
 
 function resetState() {
@@ -765,7 +702,6 @@ function replaceTileImage(key, entry) {
   // Derived layers no longer match the new overall image.
   const stale = DERIVED_LAYERS.filter(layer => state.layerImages[layer]?.[key]);
   stale.forEach(layer => removeLayerImage(layer, key));
-  forgetFeather(key);
   return stale.length;
 }
 
@@ -1900,16 +1836,19 @@ function selectAutoFeather(value) {
 
 async function renderFeatherChange(next) {
   if (featherBeforeRender) return false;
-  const progress = $('featherProgress');
+  const app = $('app');
   featherBeforeRender = state.feathers;
   clearTimeout(previewTimer);
-  progress.showModal();
-  // Give the loading indicator a frame before starting the pixel work.
-  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  app.inert = true;
   state.feathers = next;
   let completed = false;
   try {
-    await render(true);
+    if (originalDisplay) {
+      updateOriginalFeatherMasks(stageInfo());
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    } else {
+      await render(true);
+    }
     completed = true;
     markSettingsDirty();
   } catch (error) {
@@ -1917,8 +1856,14 @@ async function renderFeatherChange(next) {
     toast(errorText(error), 'error');
   } finally {
     featherBeforeRender = undefined;
-    render();
-    progress.close();
+    if (originalDisplay) {
+      if (!completed) updateOriginalFeatherMasks(stageInfo());
+      const controls = stageEl.querySelector('.ms-card-slot.is-selected .ms-feather');
+      if (controls) controls.outerHTML = featherControls(state.selectedKey);
+    } else {
+      render();
+    }
+    app.inert = false;
   }
   return completed;
 }
@@ -2055,7 +2000,7 @@ async function handleAction(action, target) {
       if (await confirmDialog({ title: '卸载图块图片？', message: '该图块的图片及其分层、羽化设置将被清除，空框保留。', confirmText: '卸载', tone: 'danger' }) !== 'confirm') break;
       releaseImage(state.tileImages[key]); delete state.tileImages[key]; delete state.feathers[key];
       DERIVED_LAYERS.forEach(layer => removeLayerImage(layer, key));
-      forgetFeather(key); render(); markDirty(); break;
+      render(); markDirty(); break;
     }
     case 'tile-delete': removeEmptyTile(key); render(); markDirty(); break;
     case 'stop': if (runtime.auto.kind === 'expand') stopAutoExpand(); else stopGeneration(); break;
@@ -2098,7 +2043,6 @@ function nudgeFeather(key, side, delta) {
   next[side] = clamp(next[side] + delta, 0, MAX_FEATHER);
   void renderFeatherChange({ ...state.feathers, [key]: next });
 }
-$('featherProgress').addEventListener('cancel', event => event.preventDefault());
 stageEl.addEventListener('click', event => {
   const button = event.target.closest('[data-ms-feather]');
   if (button) { event.stopPropagation(); nudgeFeather(button.dataset.msKey, button.dataset.msFeather, FEATHER_STEP); }

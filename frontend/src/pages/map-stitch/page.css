@@ -206,6 +206,7 @@
         .ms-tile { position:absolute; box-sizing:border-box; overflow:visible; border-radius:4px; cursor:pointer; color:var(--ms-ink); }
         .ms-tile-clip { position:absolute; inset:0; overflow:hidden; border-radius:4px; }
         .ms-tile-img { position:absolute; inset:0; width:100%; height:100%; display:block; object-fit:fill; image-rendering:pixelated; pointer-events:none; }
+        .ms-tile-img, .ms-overlay-tile { mask-composite:intersect; }
         .ms-tile.is-hidden .ms-tile-img { opacity:0; }
         /* 叠加显示：所有图层画在图块下方的预览层里；有图的图块变成透明框（边框和卡片在预览之上），空框在预览之下 */
         .ms-overlay, .ms-overlay-layer { position:absolute; inset:0; pointer-events:none; }
@@ -358,23 +359,6 @@
         }
 
         /* ---------------------------------------------------------------- 自定义生成与布局编辑器（按原站） */
-        .ms-feather-progress {
-            position:fixed; inset:72px 0 auto; margin:0 auto;
-            width:max-content; max-width:calc(100vw - 32px); border-radius:999px;
-            box-shadow:0 4px 18px rgba(15,23,42,.14);
-        }
-        .ms-feather-progress::backdrop { background:transparent; backdrop-filter:none; }
-        .ms-feather-status {
-            display:flex; align-items:center; gap:8px; padding:8px 14px;
-            font-size:13px; font-weight:600; line-height:20px;
-        }
-        .ms-feather-spinner {
-            width:14px; height:14px; flex:none; border:2px solid var(--line); border-top-color:var(--accent);
-            border-radius:50%; animation:ms-feather-spin .8s linear infinite;
-        }
-        @keyframes ms-feather-spin { to { transform:rotate(360deg); } }
-        @media (prefers-reduced-motion:reduce) { .ms-feather-spinner { animation:none; } }
-
         .ms-dialog-help { width:min(760px, calc(100vw - 32px)); }
         .ms-dialog-help .ms-dialog-body { gap:16px; padding:clamp(20px, 4vw, 32px); }
         .ms-dialog-help .ms-dialog-title { font-size:24px; }

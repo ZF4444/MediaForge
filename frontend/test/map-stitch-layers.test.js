@@ -62,7 +62,7 @@ describe('map layers', () => {
     // One container per layer, bottom to top; each holds that layer of every tile.
     expect(body).toMatch(/const layers = LAYERS\.map\(layer => \{\s*const items = tiles\.map/);
     expect(body).toContain('state.hiddenTiles[key]');
-    expect(body).toContain('featheredUrl(key, item, rect, feather, layer)');
+    expect(body).toContain('stageImageAttribute(key, layer, item, rect, feather)');
     expect(main).toContain('const parts = state.overlay ? [overlayHtml(info)] : [];');
     // Tiles draw no image of their own while the preview is shown.
     expect(main).toContain('if (entry && !state.overlay) {');
@@ -121,12 +121,11 @@ describe('memory limit setting', () => {
     expect(loadMemoryLimit()).toBe(4096);
   });
 
-  it('is edited in the settings dialog and drives the warning and every generation guard', () => {
-    expect(html).toContain('id="settingsMemoryLimit"');
-    expect(fn('openSettings')).toContain("$('settingsMemoryLimit').value = memoryLimitMb");
-    expect(fn('saveSettings')).toContain('saveMemoryLimit(limit)');
-    expect(fn('saveSettings')).toContain('updateStats()');
-    expect(main).toContain("case 'reset-memory-limit': $('settingsMemoryLimit').value = DEFAULT_MEMORY_LIMIT_MB; break;");
+  it('is edited beside the generation controls and drives the warning and every generation guard', () => {
+    expect(html).toMatch(/class="ms-panel ms-select-panel"[\s\S]*?id="memoryLimitInput"/);
+    expect(main).toContain("$('memoryLimitInput').value = memoryLimitMb");
+    expect(fn('updateMemoryLimit')).toContain('saveMemoryLimit(limit)');
+    expect(fn('updateMemoryLimit')).toContain('updateStats()');
     expect(fn('guardGeneration')).toContain('memoryMb() > memoryLimitMb');
     expect(fn('updateStats')).toContain('mem > memoryLimitMb');
     expect(main).not.toMatch(/\bMEMORY_WARN_MB\b|\bMEMORY_LIMIT_MB\b/);
@@ -219,20 +218,16 @@ describe('several images in one task', () => {
 describe('feather clicks stay responsive', () => {
   const project = src('map-stitch/project.js');
 
-  it('render the feathered preview off the click: no synchronous PNG encoding', () => {
-    const preview = main.slice(main.indexOf('function featheredUrl('), main.indexOf('/** Drop every cached feathered image'));
-    expect(preview).not.toContain('toDataURL');
-    expect(preview).toContain("canvas.toBlob(");
-    expect(preview).toContain('setTimeout(() => {');
-    // A newer click makes the older job do nothing.
-    expect(preview).toContain('const stale = () => featherCache.get(cacheKey)?.id !== id || session !== runtime.session;');
-    // The click only returns the previous preview (or the plain image) and swaps the new one in later.
-    expect(preview).toContain('return stand || entry.url;');
-    expect(preview).toContain('img.src = url');
+  it('applies original-image feathering in place while retaining the original URL', () => {
+    expect(fn('stageImageAttribute')).toContain('src="${entry.url}"');
+    expect(fn('updateOriginalFeatherMasks')).toContain('image.style.maskImage = mask');
+    expect(fn('renderFeatherChange')).toContain('updateOriginalFeatherMasks(stageInfo())');
+    expect(src('pages/map-stitch/page.css')).toContain('mask-composite:intersect');
   });
 
   it('only rewrite the small settings record for changes that touch no image', () => {
-    expect(fn('nudgeFeather')).toContain('markSettingsDirty()');
+    expect(fn('nudgeFeather')).toContain('renderFeatherChange(');
+    expect(fn('renderFeatherChange')).toContain('markSettingsDirty()');
     expect(fn('nudgeFeather')).not.toMatch(/markDirty\(\)/);
     expect(main).toContain("case 'set-layer': state.activeLayer = target.dataset.msLayer; render(); markSettingsDirty(); break;");
     const autosave = main.slice(main.indexOf('async function autosave()'), main.indexOf('async function autosave()') + 1100);
