@@ -13,7 +13,7 @@ import {
 } from './compose.js';
 import { layeredPsdBlob } from './psd.js';
 import { createZip } from './zip.js';
-import { cache, packProject, unpackProject } from './project.js';
+import { cache, lightSettings, mergeLightSettings, packProject, unpackProject } from './project.js';
 import {
   CUSTOM_LAYER_COUNT, DEFAULT_LAYER_PROMPTS, DERIVED_LAYERS, LAYERING_PRESETS, LAYERS, LAYER_LABELS, LAYER_SHORT, PRESET_HINTS, PRESET_LAYERS, layerGenerationPlan, layerGenerationPrompt, layeringPlan, loadPromptSettings, savePromptSettings,
 } from './layers.js';
@@ -65,6 +65,7 @@ const runtime = {
   auto: { running: false, stop: false },
   controller: new AbortController(),
   dirty: false,
+  imagesDirty: false,      // the cached image archive is out of date (settings alone are not enough)
   restoring: false,
   saveTimer: 0,
   taskStatus: new Map(),   // busy id -> queue status text
@@ -83,6 +84,20 @@ function setLeaveGuard(active) {
 }
 
 function markDirty() {
+  if (runtime.restoring) return;
+  runtime.dirty = true;
+  runtime.imagesDirty = true;
+  setLeaveGuard(!!state.source);
+  clearTimeout(runtime.saveTimer);
+  runtime.saveTimer = setTimeout(autosave, AUTOSAVE_DELAY);
+}
+
+/**
+ * For changes that touch no image (feathers, view, selection, layer tabs): the local cache only
+ * rewrites its small settings record instead of repacking every image, which took a second or more
+ * on a 4K project and stalled the page after each feather click.
+ */
+function markSettingsDirty() {
   if (runtime.restoring) return;
   runtime.dirty = true;
   setLeaveGuard(!!state.source);
@@ -292,22 +307,64 @@ function overlayHtml(info) {
   return `<div class="ms-overlay" aria-label="全图层叠加预览">${layers}</div>`;
 }
 
-// Feathered images, cached per tile and layer by their parameters.
+// Feathered previews, one entry per tile and layer:
+//   { id, url }          the preview for the parameters `id` is ready (a blob URL)
+//   { id, url, ready }   `ready` false: `id` is being rendered; `url` (if any) is the previous result
+// Rendering used to be synchronous (draw, read pixels, toDataURL) and froze the page for about a
+// second per click on a 4K tile. Now a click only records the new parameters and returns; the pixels
+// are computed in the next task and the PNG is encoded off the main thread by toBlob. Until then the
+// tile keeps showing its previous preview (or the plain image), and the finished blob is swapped into
+// the <img> in place. A newer click makes the older job skip its work.
 const featherCache = new Map();
 function featheredUrl(key, entry, rect, feather, layer = 'overall') {
   const id = `${entry.url}|${Math.round(rect.width)}|${Math.round(rect.height)}|${feather.top}|${feather.right}|${feather.bottom}|${feather.left}`;
   const cacheKey = `${layer}|${key}`;
   const cached = featherCache.get(cacheKey);
-  if (cached?.id === id) return cached.url;
-  // Rasterise synchronously to a data URL: the preview must reflect feather steps immediately.
-  const canvas = featheredCanvas(entry.image, rect.width, rect.height, feather);
-  const url = canvas.toDataURL('image/png');
-  featherCache.set(cacheKey, { id, url });
-  return url;
+  if (cached?.id === id) return cached.url || entry.url;
+  // Only a preview of the same source image is a fair stand-in; after a replaced image show the plain one.
+  const stand = cached?.url && cached.sourceUrl === entry.url ? cached.url : '';
+  featherCache.set(cacheKey, { id, url: stand, sourceUrl: entry.url, ready: false });
+  renderFeatherPreview(cacheKey, id, entry, rect, feather);
+  return stand || entry.url;
+}
+
+function renderFeatherPreview(cacheKey, id, entry, rect, feather) {
+  const session = runtime.session;
+  const stale = () => featherCache.get(cacheKey)?.id !== id || session !== runtime.session;
+  // setTimeout 0: the click handler and the first paint finish before the pixel work starts.
+  setTimeout(() => {
+    if (stale()) return;
+    const canvas = featheredCanvas(entry.image, rect.width, rect.height, feather);
+    canvas.toBlob(blob => {
+      canvas.width = canvas.height = 0;
+      if (!blob || stale()) return;
+      const previous = featherCache.get(cacheKey);
+      if (previous.url && previous.url !== entry.url) URL.revokeObjectURL(previous.url);
+      featherCache.set(cacheKey, { id, url: URL.createObjectURL(blob), sourceUrl: entry.url, ready: true });
+      applyFeatherPreview(cacheKey);
+    }, 'image/png');
+  }, 0);
+}
+
+/** Swap a finished preview into the <img> that shows it, without re-rendering the whole stage. */
+function applyFeatherPreview(cacheKey) {
+  const [layer, key] = cacheKey.split('|');
+  const url = featherCache.get(cacheKey)?.url;
+  if (!url) return;
+  const selector = state.overlay
+    ? `[data-ms-overlay-layer="${layer}"] [data-ms-overlay-tile="${CSS.escape(key)}"]`
+    : state.activeLayer === layer ? `[data-ms-tile="${CSS.escape(key)}"] .ms-tile-img` : '';
+  const img = selector && stageEl.querySelector(selector);
+  if (img) img.src = url;
 }
 /** Drop every cached feathered image of a tile (all layers). */
 function forgetFeather(key) {
-  for (const cacheKey of [...featherCache.keys()]) if (cacheKey.endsWith(`|${key}`)) featherCache.delete(cacheKey);
+  for (const cacheKey of [...featherCache.keys()]) {
+    if (!cacheKey.endsWith(`|${key}`)) continue;
+    const item = featherCache.get(cacheKey);
+    if (item?.url) URL.revokeObjectURL(item.url);
+    featherCache.delete(cacheKey);
+  }
 }
 
 /** 当前图层: 整体 / 地表 / 蒙版 on the first row, 其他层1 / 其他层2 and 叠加显示 on the second. */
@@ -320,6 +377,7 @@ function renderLayerTabs() {
 }
 
 function imageCount() {
+
   let count = 0;
   for (const key of Object.keys(allTiles())) if (hasOverall(key)) count++;
   Object.values(state.layerImages).forEach(items => { count += Object.keys(items).length; });
@@ -331,6 +389,7 @@ function updateStats() {
   const mem = memoryMb();
   $('statMemory').textContent = `${mem} MB`;
   $('memoryCard').classList.toggle('is-warning', mem > MEMORY_LIMIT_MB);
+
   $('memoryCard').title = mem > MEMORY_LIMIT_MB ? `已超过内存保护上限 ${MEMORY_LIMIT_MB} MB，自动扩图会暂停` : '';
 }
 
@@ -384,7 +443,7 @@ function clearImages() {
   releaseImage(state.source);
   Object.values(state.tileImages).forEach(releaseImage);
   Object.values(state.layerImages).forEach(items => Object.values(items).forEach(releaseImage));
-  featherCache.forEach(item => URL.revokeObjectURL(item.url));
+  featherCache.forEach(item => { if (item.url) URL.revokeObjectURL(item.url); });
   featherCache.clear();
 }
 
@@ -885,8 +944,22 @@ async function applyProject(data) {
 async function autosave() {
   if (!state.source || runtime.restoring) return;
   try {
-    await cache.write(await packProject(snapshot()));
-    runtime.dirty = false;
+    if (runtime.imagesDirty) {
+      runtime.imagesDirty = false;
+      try {
+        const project = await packProject(snapshot());
+        if (session !== runtime.session) return;
+        await cache.write(project);
+      } catch (error) {
+        runtime.imagesDirty = true;
+        throw error;
+      }
+    } else {
+      // Only light settings changed: the image archive in the cache is still current.
+      await cache.writeSettings(lightSettings(cacheSettingsSource()));
+    }
+    if (session !== runtime.session) return;
+    if (!runtime.imagesDirty) runtime.dirty = false;
     refreshCacheInfo();
   } catch (error) {
     $('cacheInfo').textContent = `本地缓存失败：${errorText(error)}。请手动保存项目。`;
@@ -895,6 +968,23 @@ async function autosave() {
 
 async function refreshCacheInfo() {
   try {
+/** The view/settings fields in the shape project.js stores them. */
+function cacheSettingsSource() {
+  return {
+    feathers: state.feathers,
+    activeLayer: state.activeLayer,
+    selectedKey: state.selectedKey,
+    horizontalOverlapPercent: state.hOverlap,
+    verticalOverlapPercent: state.vOverlap,
+    expandSplit: state.split,
+    pan: state.pan,
+    zoom: state.zoom,
+    hidePreviewBorders: state.hideBorders,
+    hiddenPreviewTiles: state.hiddenTiles,
+    perspective: state.perspective,
+  };
+}
+
     const size = await cache.size();
     $('cacheInfo').textContent = size ? `本地缓存 ${(size / 1024 / 1024).toFixed(1)} MB，刷新后自动恢复。缓存不能替代「保存状态」。` : '尚无本地缓存。缓存不能替代「保存状态」。';
   } catch (error) {
@@ -1484,7 +1574,7 @@ function setSelected(key) {
   if (state.selectedKey === key) return;
   state.selectedKey = key;
   render();
-  markDirty();
+  markSettingsDirty();
 }
 
 function expandNotice(added) {
@@ -1539,10 +1629,10 @@ async function handleAction(action, target) {
     case 'run-base-generate': await runBaseGenerate(); break;
     case 'use-base-generate': await useBaseGenerate(); break;
     case 'fit': fitView(); break;
-    case 'toggle-borders': state.hideBorders = !state.hideBorders; render(); markDirty(); break;
+    case 'toggle-borders': state.hideBorders = !state.hideBorders; render(); markSettingsDirty(); break;
     case 'toggle-cards': state.hideCards = !state.hideCards; render(); break;
-    case 'toggle-tile-image': state.hiddenTiles[key] = !state.hiddenTiles[key]; render(); markDirty(); break;
-    case 'set-layer': state.activeLayer = target.dataset.msLayer; render(); markDirty(); break;
+    case 'toggle-tile-image': state.hiddenTiles[key] = !state.hiddenTiles[key]; render(); markSettingsDirty(); break;
+    case 'set-layer': state.activeLayer = target.dataset.msLayer; render(); markSettingsDirty(); break;
     case 'select-tile': setSelected(key); break;
     case 'tile-expand': expandNotice(expandFrom(key)); render(); markDirty(); break;
     case 'tile-template': await downloadTemplate(key); break;
@@ -1619,7 +1709,7 @@ function nudgeFeather(key, side, delta) {
   next[side] = clamp(next[side] + delta, 0, MAX_FEATHER);
   state.feathers[key] = next;
   render();
-  markDirty();
+  markSettingsDirty();
 }
 stageEl.addEventListener('click', event => {
   const button = event.target.closest('[data-ms-feather]');
@@ -1658,7 +1748,7 @@ viewportEl.addEventListener('pointerup', event => {
     const hit = document.elementsFromPoint(event.clientX, event.clientY).find(el => el.dataset?.msTile);
     if (hit) setSelected(hit.dataset.msTile);
     else if (state.selectedKey) { state.selectedKey = ''; render(); }
-  } else markDirty();
+  } else markSettingsDirty();
 });
 viewportEl.addEventListener('contextmenu', event => event.preventDefault());
 viewportEl.addEventListener('wheel', event => {
@@ -1685,10 +1775,10 @@ viewportEl.addEventListener('drop', event => {
 });
 
 $('modelSelect').addEventListener('change', event => { runtime.modelId = event.target.value; });
-$('perspectiveSelect').addEventListener('change', event => { state.perspective = event.target.value; markDirty(); });
-$('batchSelect').addEventListener('change', event => { state.batch = concurrencyOf(event.target.value); markDirty(); });
-$('hOverlap').addEventListener('input', event => { state.hOverlap = Number(event.target.value); $('hOverlapValue').textContent = `${state.hOverlap}%`; markDirty(); });
-$('vOverlap').addEventListener('input', event => { state.vOverlap = Number(event.target.value); $('vOverlapValue').textContent = `${state.vOverlap}%`; markDirty(); });
+$('perspectiveSelect').addEventListener('change', event => { if (!state.source && event.target.value) generateState.perspective = event.target.value; });
+$('batchSelect').addEventListener('change', event => { state.batch = concurrencyOf(event.target.value); markSettingsDirty(); });
+$('hOverlap').addEventListener('input', event => { state.hOverlap = Number(event.target.value); $('hOverlapValue').textContent = `${state.hOverlap}%`; markSettingsDirty(); });
+$('vOverlap').addEventListener('input', event => { state.vOverlap = Number(event.target.value); $('vOverlapValue').textContent = `${state.vOverlap}%`; markSettingsDirty(); });
 
 // Providers changed in API settings: refresh the model list.
 try {
@@ -1714,7 +1804,9 @@ async function restoreFromCache() {
   try {
     const blob = await cache.read();
     if (!blob) return;
-    await applyProject(await unpackProject(blob));
+    // Settings changed after the last image save (a feather click, panning …) are in the light record.
+    const settings = await cache.readSettings().catch(() => null);
+    await applyProject(mergeLightSettings(await unpackProject(blob), settings));
     fitView();
     toast('已从本地缓存恢复上次的项目', 'success');
   } catch (error) {

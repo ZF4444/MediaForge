@@ -136,3 +136,56 @@ describe('several images in one task', () => {
     expect(gen).toMatch(/export function releaseResult\(generated\) \{\s*for \(const image of generated\?\.images/);
   });
 });
+
+describe('feather clicks stay responsive', () => {
+  const project = src('map-stitch/project.js');
+
+  it('render the feathered preview off the click: no synchronous PNG encoding', () => {
+    const preview = main.slice(main.indexOf('function featheredUrl('), main.indexOf('/** Drop every cached feathered image'));
+    expect(preview).not.toContain('toDataURL');
+    expect(preview).toContain("canvas.toBlob(");
+    expect(preview).toContain('setTimeout(() => {');
+    // A newer click makes the older job do nothing.
+    expect(preview).toContain('const stale = () => featherCache.get(cacheKey)?.id !== id || session !== runtime.session;');
+    // The click only returns the previous preview (or the plain image) and swaps the new one in later.
+    expect(preview).toContain('return stand || entry.url;');
+    expect(preview).toContain('img.src = url');
+  });
+
+  it('only rewrite the small settings record for changes that touch no image', () => {
+    expect(fn('nudgeFeather')).toContain('markSettingsDirty()');
+    expect(fn('nudgeFeather')).not.toMatch(/markDirty\(\)/);
+    expect(main).toContain("case 'set-layer': state.activeLayer = target.dataset.msLayer; render(); markSettingsDirty(); break;");
+    const autosave = main.slice(main.indexOf('async function autosave()'), main.indexOf('async function autosave()') + 1100);
+    expect(autosave).toContain('if (runtime.imagesDirty) {');
+    expect(autosave).toContain('cache.writeSettings(lightSettings(cacheSettingsSource()))');
+    // Anything that changes an image still goes through markDirty and repacks the archive.
+    expect(fn('markDirty')).toContain('runtime.imagesDirty = true');
+    expect(fn('markSettingsDirty')).not.toContain('imagesDirty = true');
+    // Restoring merges the light record over the archive.
+    expect(main).toContain('mergeLightSettings(await unpackProject(blob), settings)');
+    expect(project).toContain("store.delete(SETTINGS); return store.put(blob, CURRENT)");
+  });
+});
+
+
+describe('light settings record', () => {
+  it('is cleaned like a state file when merged over a restored project', async () => {
+    const { lightSettings, mergeLightSettings } = await import('../src/map-stitch/project.js');
+    const base = { source: 'S', tiles: { a: 1 }, tileImages: { a: 'I' }, layerImages: {}, feathers: {}, zoom: 1, perspective: 'topdown' };
+    const merged = mergeLightSettings(base, {
+      tileFeathers: { a: { top: 0, right: 0, bottom: 0, left: 17 } }, zoom: 99, selectedKey: 3, activeLayer: 'nope', expandSplit: 5,
+    });
+    // Images are untouched; values are clamped / snapped / defaulted exactly like unpackProject does.
+    expect([merged.source, merged.tiles, merged.tileImages]).toEqual(['S', { a: 1 }, { a: 'I' }]);
+    expect(merged.feathers.a.left).toBe(15);
+    expect(merged.zoom).toBe(8);
+    expect(merged.activeLayer).toBe('overall');
+    expect(merged.selectedKey).toBe('0,0');
+    expect(merged.expandSplit).toBe(4);
+    expect(mergeLightSettings(base, null)).toBe(base);
+    const light = lightSettings({ feathers: { a: { top: 5 } }, zoom: 2, pan: { x: 1, y: 2 } });
+    expect(light.tileFeathers.a.top).toBe(5);
+    expect(JSON.stringify(light).length).toBeLessThan(2000);
+  });
+});

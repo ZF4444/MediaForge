@@ -18,6 +18,9 @@ export const MANIFEST_NAME = 'map_stitch_state.json';
 const DB_NAME = 'mediaforge-map-stitch';
 const STORE = 'projects';
 const CURRENT = 'current';
+// Light settings (feathers, view, selection …) live in their own small record. Changing a feather
+// then rewrites a few hundred bytes instead of the whole image archive.
+const SETTINGS = 'settings';
 
 function openDb() {
   return new Promise((resolve, reject) => {
@@ -46,13 +49,43 @@ async function withStore(mode, run) {
 
 export const cache = {
   read: () => withStore('readonly', store => store.get(CURRENT)),
-  write: blob => withStore('readwrite', store => store.put(blob, CURRENT)),
-  clear: () => withStore('readwrite', store => store.delete(CURRENT)),
+  /** Write the image archive; the light settings saved with it are cleared so they cannot be stale. */
+  write: blob => withStore('readwrite', store => { store.delete(SETTINGS); return store.put(blob, CURRENT); }),
+  readSettings: () => withStore('readonly', store => store.get(SETTINGS)),
+  writeSettings: settings => withStore('readwrite', store => store.put(settings, SETTINGS)),
+  clear: () => withStore('readwrite', store => { store.delete(SETTINGS); return store.delete(CURRENT); }),
   async size() {
     const blob = await this.read();
     return blob ? blob.size : 0;
   },
 };
+
+/** The part of a project that is not an image: what a feather click or a view change touches. */
+export function lightSettings(state) {
+  return {
+    tileFeathers: state.feathers,
+    activeLayer: state.activeLayer,
+    selectedKey: state.selectedKey,
+    horizontalOverlapPercent: state.horizontalOverlapPercent,
+    verticalOverlapPercent: state.verticalOverlapPercent,
+    expandSplit: state.expandSplit,
+    pan: state.pan,
+    zoom: state.zoom,
+    hidePreviewBorders: state.hidePreviewBorders,
+    hiddenPreviewTiles: state.hiddenPreviewTiles,
+    perspective: state.perspective,
+  };
+}
+
+/**
+ * Overlay saved light settings on a project read from the image archive. The values go through the
+ * same cleaning as a state ZIP, so a damaged record cannot put the page into an invalid state.
+ */
+export function mergeLightSettings(project, settings) {
+  if (!settings || typeof settings !== 'object') return project;
+  const clean = cleanSettings(settings);
+  return { ...project, ...clean };
+}
 
 function extensionFor(blob) {
   if (blob.type === 'image/jpeg') return '.jpg';
@@ -157,6 +190,13 @@ export async function unpackProject(blob) {
     tiles,
     tileImages: Object.fromEntries(Object.entries(manifest.tileUploads || {}).map(([key, meta]) => [key, image(meta)])),
     layerImages,
+    ...cleanSettings(manifest),
+  };
+}
+
+/** The non-image fields of a manifest (or of the light cache record), cleaned to valid values. */
+function cleanSettings(manifest) {
+  return {
     feathers: Object.fromEntries(Object.entries(manifest.tileFeathers || {}).map(([key, value]) => [key, normalizeFeather(value)])),
     activeLayer: LAYERS.includes(manifest.activeLayer) ? manifest.activeLayer : 'overall',
     selectedKey: typeof manifest.selectedKey === 'string' ? manifest.selectedKey : CENTER_KEY,
