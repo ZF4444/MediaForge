@@ -7,6 +7,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from app.ai.domain import Connection, ExecutableResource, ModelResource, ResolvedTarget
+from app.ai.model_surfaces import model_enabled_for_surface, validate_model_surfaces
 from app.core.database import database_connection_sync
 from app.core.utils import now_ms
 
@@ -204,29 +205,35 @@ class DatabaseAIRepository:
         return list(by_id.values())
 
     def resolve_model(
-        self, *, model_id: str = "", connection_id: str = "", model: str = "", kind: str = ""
+        self,
+        *,
+        model_id: str = "",
+        connection_id: str = "",
+        model: str = "",
+        kind: str = "",
+        surface: str = "",
+        include_disabled: bool = False,
     ) -> ResolvedTarget:
-        models = self.models()
-        found = (
-            next((item for item in models if item.id == model_id), None)
-            if model_id
-            else next(
-                (
-                    item
-                    for item in models
-                    if (not connection_id or item.connection_id == connection_id)
-                    and (not model or item.upstream_model == model)
-                    and (not kind or item.kind == kind)
-                ),
-                None,
-            )
+        # A scoped switch may override the legacy model flag. Already admitted
+        # tasks and schema readers can resolve a pinned model by stable ID.
+        models = self.models(include_disabled=True) if surface or (include_disabled and model_id) else self.models()
+        connections = {item.id: item for item in self.connections()}
+        found = next(
+            (
+                item
+                for item in models
+                if item.connection_id in connections
+                and (not model_id or item.id == model_id)
+                and (not connection_id or item.connection_id == connection_id)
+                and (not kind or item.kind == kind)
+                and (model_id or not model or item.upstream_model == model)
+                and (not surface or model_enabled_for_surface(item, surface))
+            ),
+            None,
         )
         if found is None:
             raise LookupError("AI model resource not found")
-        connection = next((item for item in self.connections() if item.id == found.connection_id), None)
-        if connection is None:
-            raise LookupError("AI connection not found")
-        return ResolvedTarget(connection=connection, model=found)
+        return ResolvedTarget(connection=connections[found.connection_id], model=found)
 
     def resolve_executable(
         self, *, resource_id: str = "", connection_id: str = "", kind: str = "", require_enabled: bool = True
@@ -304,6 +311,8 @@ class DatabaseAIRepository:
 
         for model in model_rows:
             settings = model.get("settings") or {}
+            if "enabled_surfaces" in settings:
+                validate_model_surfaces(settings["enabled_surfaces"])
             if "video_token_prices" in settings:
                 validate_video_token_prices(settings["video_token_prices"])
         resource_rows = list(resources)
@@ -314,6 +323,15 @@ class DatabaseAIRepository:
             if str(item.get("connection_id") or "") not in connection_ids:
                 raise ValueError("AI resource references an unknown connection")
         with database_connection_sync() as conn, conn.transaction(), conn.cursor() as cur:
+            # Preserve switches omitted by older configuration editors.
+            cur.execute("LOCK TABLE ai_models IN SHARE ROW EXCLUSIVE MODE")
+            previous_switches = {}
+            if model_rows:
+                cur.execute("SELECT id,settings_json FROM ai_models")
+                previous_switches = {
+                    row["id"]: _json(_json(row["settings_json"], {}).get("enabled_surfaces"), {})
+                    for row in cur.fetchall()
+                }
             cur.execute("DELETE FROM ai_resources")
             cur.execute("DELETE FROM ai_models")
             cur.execute("DELETE FROM ai_connections")
@@ -334,6 +352,10 @@ class DatabaseAIRepository:
                     ),
                 )
             for item in model_rows:
+                settings = dict(item.get("settings") or {})
+                switches = {**previous_switches.get(item["id"], {}), **settings.get("enabled_surfaces", {})}
+                if switches:
+                    settings["enabled_surfaces"] = switches
                 cur.execute(
                     "INSERT INTO ai_models(id,connection_id,kind,upstream_model,protocol,alias,capabilities_json,settings_json,enabled,created_at,updated_at) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                     (
@@ -344,7 +366,7 @@ class DatabaseAIRepository:
                         item.get("protocol") or "openai",
                         item.get("alias") or item["upstream_model"],
                         json.dumps(item.get("capabilities") or []),
-                        json.dumps(item.get("settings") or {}),
+                        json.dumps(settings),
                         bool(item.get("enabled", True)),
                         now,
                         now,

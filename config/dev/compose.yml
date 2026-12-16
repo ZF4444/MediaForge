@@ -207,7 +207,8 @@ services:
       - ../..:/app
       - frontend-modules:/app/frontend/node_modules
       - frontend-static:/app/static/dist
-    command: [sh, -ec, 'npm ci && npm run build']
+      - frontend-npm-cache:/root/.npm
+    command: [sh, /app/scripts/dev-frontend.sh]
     restart: 'no'
 
   project-init:
@@ -277,6 +278,7 @@ volumes:
   app-workflows:
   frontend-static:
   frontend-modules:
+  frontend-npm-cache:
   postgres-data:
   redis-data:
   minio-data:

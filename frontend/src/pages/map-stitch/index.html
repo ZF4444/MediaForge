@@ -16,7 +16,6 @@
     <input type="file" id="sourceInput" class="hidden" accept="image/png,image/jpeg,image/webp">
     <input type="file" id="projectInput" class="hidden" accept=".zip,application/zip">
     <input type="file" id="tileInput" class="hidden" accept="image/png,image/jpeg,image/webp">
-    <input type="file" id="appendInput" class="hidden" accept=".zip,application/zip">
 
     <div id="app" class="ms-app">
         <!-- 顶栏 -->
@@ -32,7 +31,7 @@
                 <input id="vOverlap" aria-label="上下重叠" class="ms-range" type="range" min="0" max="50" step="1" value="15">
             </label>
             <div class="ms-topbar-actions">
-                <button type="button" class="ms-btn" data-ms-action="pick-source"><i data-lucide="upload" class="w-4 h-4"></i><span id="importLabel">导入图片</span></button>
+                <button id="sourceActionBtn" type="button" class="ms-btn" data-ms-action="pick-source"><i data-lucide="upload" class="w-4 h-4"></i><span id="importLabel">导入图片</span></button>
                 <button type="button" class="ms-btn" data-ms-action="fit" data-ms-need="source">适应地图</button>
                 <button type="button" class="ms-btn" data-ms-action="export-png" data-ms-need="source"><i data-lucide="download" class="w-4 h-4"></i>下载当前层 PNG</button>
                 <button type="button" class="ms-btn" data-ms-action="export-layers" data-ms-need="source">下载全部图层 PNG（ZIP）</button>
@@ -48,7 +47,7 @@
                 <i data-lucide="upload" class="ms-empty-icon"></i>
                 <h2>导入地图图片</h2>
                 <div class="ms-empty-warning">
-                    <p>非本站生成的图片，可能存在分辨率偏差，导致图片无法扩展。</p>
+                    <p>主图须符合 Banana3 的 4K 或 8K 精确像素尺寸，见使用说明。</p>
                     <p>如想复用自己的图片，可以到自由生成模块重新生成 16:9 或 1:1 的 4K 图片。</p>
                     <p>请先在右侧「视角」中，明确地图模式是 topdown、45° 还是横板。</p>
                 </div>
@@ -70,6 +69,7 @@
                 <label><span>模型</span><select id="modelSelect" class="size-select"></select></label>
                 <label><span>视角</span>
                     <select id="perspectiveSelect" class="size-select">
+                        <option value="">待选择</option>
                         <option value="topdown">俯视</option>
                         <option value="isometric">45° 等距</option>
                         <option value="side">横版</option>
@@ -84,17 +84,15 @@
             <button id="settingsBtn" type="button" class="ms-side-btn" data-ms-action="open-settings"><i data-lucide="settings" class="w-4 h-4"></i>设置</button>
             <button id="autoBtn" type="button" class="ms-side-btn" data-ms-action="auto-expand" data-ms-need="source"><i data-lucide="maximize" class="w-4 h-4"></i><span id="autoLabel">全自动扩图</span></button>
             <button type="button" class="ms-side-btn" data-ms-action="pick-project"><i data-lucide="upload" class="w-4 h-4"></i>加载状态</button>
-            <button type="button" class="ms-side-btn" data-ms-action="pick-append" data-ms-need="source">附加导入</button>
             <button type="button" class="ms-side-btn" data-ms-action="open-cache">本地缓存</button>
             <button type="button" class="ms-side-btn" data-ms-action="save-project" data-ms-need="source"><i data-lucide="download" class="w-4 h-4"></i>保存状态</button>
             <button id="layerAllBtn" type="button" class="ms-side-btn hidden" data-ms-action="generate-layer-all" data-ms-need="source"></button>
-            <button id="cardsBtn" type="button" class="ms-side-btn" data-ms-action="toggle-cards" data-ms-need="source"><i data-lucide="eye-off" class="w-4 h-4"></i><span id="cardsLabel">隐藏卡片</span></button>
         </aside>
 
         <!-- 左下悬浮按钮 -->
         <div class="ms-left-tools">
             <button id="bordersBtn" type="button" class="ms-tool-btn" data-ms-action="toggle-borders" title="隐藏或显示边框">隐藏<br>边框</button>
-            <!-- 与原站一致：眼睛按钮隐藏或显示所有图块上的操作卡片，与右侧「隐藏卡片」是同一个开关 -->
+            <!-- 与原站一致：眼睛按钮隐藏或显示所有图块上的操作卡片 -->
             <button id="eyeBtn" type="button" class="ms-tool-btn" data-ms-action="toggle-cards" data-ms-need="source" title="隐藏全部卡片" aria-label="隐藏全部卡片" aria-pressed="false"><i data-lucide="eye-off" class="w-4 h-4"></i></button>
             <button type="button" class="ms-tool-btn" data-ms-action="open-help" title="使用说明">ⓘ</button>
         </div>
@@ -107,7 +105,7 @@
         <div id="genStatus" class="ms-gen-status hidden">
             <span id="genStatusText"></span>
             <div id="autoProgress" class="ms-progress hidden"><div id="autoProgressBar" class="ms-progress-bar"></div></div>
-            <button type="button" class="ms-btn ms-btn-sm" data-ms-action="stop">取消生成</button>
+            <button id="genStopBtn" type="button" class="ms-btn ms-btn-sm" data-ms-action="stop">取消生成</button>
         </div>
     </div>
 
@@ -115,9 +113,12 @@
     <dialog id="autoDialog" class="ms-dialog ms-dialog-narrow">
         <form method="dialog" class="ms-dialog-body">
             <h2 class="ms-dialog-title">全自动扩图</h2>
-            <p class="ms-note">从当前地图可扩展的相邻图块开始，依次生成并向外扩展。并发数取右侧的「同时生成」。</p>
+            <p class="ms-note">优先生成已有参考图最多侧的区域。每轮生成数量取右侧的「同时生成」。</p>
+            <label id="autoPerspectiveField" class="ms-field"><span>扩图视角</span><select id="autoPerspective" class="size-select">
+                <option value="">请选择</option><option value="topdown">俯视</option><option value="isometric">45° 等距</option><option value="side">横版</option>
+            </select></label>
             <label class="ms-field"><span>生成数量</span><input id="autoCount" class="size-select" type="number" min="1" max="100" value="4"></label>
-            <p class="ms-note">每张图块会上传一张参考图并调用一次模型计费。停止只会取消后续派发，已提交的任务仍会完成并计费。超过内存保护上限时自动暂停。</p>
+            <p class="ms-note">每张图块会上传一张参考图并调用一次模型计费。停止后不再开始下一轮，本轮结果仍会接收并显示。超过内存保护上限时自动暂停。</p>
             <div class="ms-dialog-actions">
                 <button type="button" class="ms-btn" data-ms-action="close-auto">取消</button>
                 <button type="button" class="glass-btn ms-primary" data-ms-action="run-auto"><i data-lucide="play" class="w-4 h-4 text-yellow-400"></i><span>开始自动扩图</span></button>
@@ -144,8 +145,9 @@
         <form method="dialog" class="ms-dialog-body">
             <h2 class="ms-dialog-title">地图扩展使用说明</h2>
             <p class="ms-note">先上传主图，周围会自动出现四个空框。滚轮缩放画布，按住鼠标中键或右键拖动。需要更清爽地检查拼接效果时，点击左下角眼睛按钮隐藏或显示块上的操作卡片。</p>
-            <p class="ms-note">点击周围图块的「点击激活」，可上传、下载透明重叠模板、API 生成并继续扩展。四个方向的羽化按钮可调整接缝，左键增加、右键减少。</p>
-            <p class="ms-note">右上可切换整体层、地表层、蒙版层、其他层1、其他层2；切到分层后，图块卡片上可上传、下载或卸载这一层；「分层生成」一次生成地表层、蒙版层和已填写提示词的其他层。「叠加显示」把所有图层叠在一起预览。提示词在右侧「设置」里修改。整体层有图的图块可用「自定义分层」按预设或自定义层次一次拆出多层，再逐张指定写入的图层。</p>
+            <p id="sourceFormats" class="ms-note"></p>
+            <p class="ms-note">点击周围图块的「点击激活」，可上传、下载透明重叠模板、AI生成并继续扩展。四个方向的羽化按钮可调整接缝，左键增加、右键减少。</p>
+            <p class="ms-note">有整体层图片的图块可打开「分层生产」。在弹窗里选择分层方式，点击「分层生成」一次生成所需图层。切到分层后可上传、下载或卸载当前图层，「叠加显示」可预览所有图层。</p>
             <p class="ms-note">完成后可下载 PNG、分层 PSD，或保存状态 ZIP 以后继续编辑。生成和上传的图片只在生成期间存放在服务端，用完即删，最终只保留在浏览器里。</p>
             <div class="ms-dialog-actions"><button type="button" class="glass-btn ms-primary" data-ms-action="close-help">我知道了</button></div>
         </form>
@@ -156,11 +158,12 @@
         <form method="dialog" class="ms-dialog-body">
             <button type="button" class="ms-dialog-close" data-ms-action="close-generate" aria-label="关闭"><i data-lucide="x" class="w-4 h-4"></i></button>
             <h2 id="generateTitle" class="ms-dialog-title">自定义生成</h2>
-            <p class="ms-dialog-sub">选择视角和画幅，填写想要的地图内容与画风，也可规划布局。</p>
+            <p class="ms-dialog-sub">选择视角、画幅和分辨率，填写地图描述，也可规划布局。</p>
             <fieldset id="generateFields" class="ms-fieldset">
                 <div class="ms-two-col">
                     <div class="ms-field"><span class="ms-label">地图视角</span><div id="perspectiveSeg" class="ms-seg" role="radiogroup" aria-label="地图视角"></div></div>
-                    <div class="ms-field"><span class="ms-label">画幅 · 4K</span><div id="ratioSeg" class="ms-seg" role="radiogroup" aria-label="地图画幅"></div></div>
+                    <div class="ms-field"><span class="ms-label">画幅</span><div id="ratioSeg" class="ms-seg" role="radiogroup" aria-label="地图画幅"></div></div>
+                    <div class="ms-field"><span class="ms-label">分辨率</span><div id="resolutionSeg" class="ms-seg" role="radiogroup" aria-label="地图分辨率"></div></div>
                 </div>
                 <div class="ms-field">
                     <label class="ms-label" for="detailsInput">地图描述（必填）</label>
@@ -180,11 +183,11 @@
                     </button>
                     <p class="ms-note">可手绘道路、河流和建筑区域，也可上传图片摆放。</p>
                 </div>
-                <p class="ms-note ms-tight">使用当前 API 设置生成 1 张 4K 地图，按所选服务规则消耗额度。</p>
+                <p class="ms-note ms-tight">按所选模型计费。8K 需在该模型的参数设置中启用。</p>
             </fieldset>
             <div id="generateResult" class="hidden">
                 <div id="generatePreviewWrap" class="ms-preview"><img id="generatePreview" alt="生成的地图预览"></div>
-                <p class="ms-note">点击「使用这张地图」开始拼接，视角和画幅会一并设置。</p>
+                <p class="ms-note">点击「使用这张地图」开始拼接，视角、画幅和分辨率会一并设置。</p>
             </div>
             <p id="generateStatus" class="ms-note" role="status"></p>
             <div class="ms-dialog-actions">
@@ -196,11 +199,11 @@
         </form>
     </dialog>
 
-    <!-- 图块 API 生成：按原站「本次 API 生成提示词」 -->
+    <!-- 图块AI生成 -->
     <dialog id="tileDialog" class="ms-dialog ms-dialog-tile" aria-labelledby="tileDialogTitle">
         <form method="dialog" class="ms-dialog-body">
             <button type="button" class="ms-dialog-close" data-ms-action="close-tile-prompt" aria-label="关闭"><i data-lucide="x" class="w-4 h-4"></i></button>
-            <h2 id="tileDialogTitle" class="ms-dialog-title">本次 API 生成提示词 <span id="tileDialogLabel" class="ms-sub"></span></h2>
+            <h2 id="tileDialogTitle" class="ms-dialog-title">AI生成 <span id="tileDialogLabel" class="ms-sub"></span></h2>
             <div class="ms-tile-grid">
                 <div class="ms-tile-main">
                     <div class="ms-field">
@@ -222,9 +225,9 @@
                         <p class="ms-note">最多选择 3 张，发送前会压缩成 JPG，并将分辨率缩至原图 60%。</p>
                     </div>
                     <div class="ms-tile-options">
-                        <div class="ms-field"><span class="ms-label">图片比例</span><span id="tileRatio" class="ms-readonly" title="按图块自身比例生成，保证与相邻图块对齐"></span></div>
-                        <div class="ms-field"><span class="ms-label">分辨率</span><span class="ms-readonly">4K</span></div>
-                        <div class="ms-field"><span class="ms-label">视角</span><div id="tilePerspectiveSeg" class="ms-seg" role="radiogroup" aria-label="地图视角"></div></div>
+                        <div class="ms-field"><span class="ms-label">图片比例</span><span id="tileRatio" class="ms-readonly" title="沿用主图画幅"></span></div>
+                        <div class="ms-field"><span class="ms-label">分辨率</span><span id="tileResolution" class="ms-readonly"></span></div>
+                        <div class="ms-field"><span class="ms-label">视角</span><div id="tilePerspectiveSeg" class="ms-seg" role="radiogroup" aria-label="地图视角"></div><p id="tilePerspectiveHint" class="ms-note"></p></div>
                     </div>
                 </div>
                 <aside id="tileArtPanel" class="ms-tile-art hidden" aria-label="画风描述设置">
@@ -249,11 +252,11 @@
             <div class="ms-field">
                 <div class="ms-field-head"><label class="ms-label" for="settingsExpand">生图提示词</label><button type="button" class="ms-link-btn" data-ms-action="reset-expand-prompt">恢复默认</button></div>
                 <textarea id="settingsExpand" class="transfer-prompt" rows="6"></textarea>
-                <p class="ms-note">「API生成」和「全自动扩图」用这段提示词补全透明区域，末尾会自动加上当前视角。</p>
+                <p class="ms-note">「AI生成」和「全自动扩图」用这段提示词补全透明区域，末尾会自动加上当前视角。</p>
             </div>
             <div class="ms-settings-group">
                 <span class="ms-label">分层生成提示词</span>
-                <p class="ms-note">点图块上的「分层生成」，一次请求同时生成地表层、蒙版层和已填写提示词的其他层，参考图是该图块的整体层。其他层留空则不生成。</p>
+                <p class="ms-note">「分层生产」的默认方式使用这些提示词。地表层和蒙版层留空时使用默认提示词，其他层留空则跳过。</p>
                 <div id="settingsLayers" class="ms-settings-layers"></div>
             </div>
             <div class="ms-dialog-actions">
@@ -263,11 +266,11 @@
         </form>
     </dialog>
 
-    <!-- 自定义分层：先选分层方式，再逐张指定写入的图层 -->
+    <!-- 分层生产 -->
     <dialog id="layeringDialog" class="ms-dialog ms-dialog-layering" aria-labelledby="layeringTitle">
         <form method="dialog" class="ms-dialog-body">
             <button type="button" class="ms-dialog-close" data-ms-action="close-layering" aria-label="关闭"><i data-lucide="x" class="w-4 h-4"></i></button>
-            <h2 id="layeringTitle" class="ms-dialog-title">选择分层方式</h2>
+            <h2 id="layeringTitle" class="ms-dialog-title">分层生产</h2>
             <div id="layeringPick" class="ms-field">
                 <div id="layeringPresets" class="ms-seg" role="radiogroup" aria-label="分层方式"></div>
                 <p id="layeringHint" class="ms-note"></p>
@@ -277,8 +280,7 @@
             <p id="layeringStatus" class="ms-note" role="status"></p>
             <div class="ms-dialog-actions">
                 <button type="button" class="ms-btn ms-btn-lg" data-ms-action="close-layering">取消</button>
-                <button id="layeringRetryBtn" type="button" class="ms-btn ms-btn-lg hidden" data-ms-action="retry-layering">重试分层</button>
-                <button id="layeringStartBtn" type="button" class="glass-btn ms-primary" data-ms-action="start-layering"><span>开始分层</span></button>
+                <button id="layeringStartBtn" type="button" class="glass-btn ms-primary" data-ms-action="start-layering"><span>分层生成</span></button>
                 <button id="layeringApplyBtn" type="button" class="glass-btn ms-primary hidden" data-ms-action="apply-layering"><span>应用并返回地图扩展</span></button>
             </div>
         </form>

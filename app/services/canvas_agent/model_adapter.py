@@ -155,7 +155,7 @@ def resolve_canvas_agent_model(*, model: str = "", model_id: str = "", connectio
 
     try:
         target = DatabaseAIRepository().resolve_model(
-            model_id=model_id, connection_id=connection_id, model=model, kind="chat"
+            model_id=model_id, connection_id=connection_id, model=model, kind="chat", include_disabled=True
         )
     except LookupError as exc:
         raise ValueError("指定的 Canvas Agent 聊天模型不存在或已禁用") from exc

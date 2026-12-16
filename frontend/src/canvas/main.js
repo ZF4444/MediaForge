@@ -5400,6 +5400,7 @@ window.addEventListener('studio-theme-change', event => applyTheme(event.detail?
 try {
     const apiChannel = new BroadcastChannel('studio-api');
     apiChannel.addEventListener('message', async event => {
+        if(event.data?.type === 'providers-changed') window.CanvasAgentPanel?.refreshModels?.();
         if(event.data?.type === 'providers-changed' || event.data?.type === 'workflows-changed' || event.data?.type === 'comfy-instances-changed'){
             await refreshSmartConfigFromSettings({invalidateParameterSchemas:event.data?.type === 'providers-changed'});
         }
@@ -5413,6 +5414,7 @@ function windowFocusHandler(){
 window.addEventListener('focus', windowFocusHandler);
 function windowMessageHandler(event){
     if(event.origin && event.origin !== location.origin) return;
+    if(event.data?.type === 'providers-changed') window.CanvasAgentPanel?.refreshModels?.();
     if(event.data?.type === 'studio-theme') applyTheme(event.data.theme || 'light');
     if(event.data?.type === 'providers-changed' || event.data?.type === 'workflows-changed' || event.data?.type === 'comfy-instances-changed') refreshSmartConfigFromSettings({invalidateParameterSchemas:event.data?.type === 'providers-changed'});
     if(event.data?.type === 'asset_library_updated') handleAssetLibraryUpdatedMessage(event.data);

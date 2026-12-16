@@ -6,7 +6,7 @@ import '../pages/map-stitch/page.css';
 import { confirmDialog, showToast } from '../components/wf-feedback.js';
 import {
   CENTER_KEY, CENTER_TILE, FEATHER_STEP, MAX_FEATHER, MAX_EXPORT_PIXELS, MAX_SOURCE_BYTES, MAX_SOURCE_PIXELS,
-  boundsOf, expansionTilesFrom, isOutwardExpansionTile, keyOf, labelForTile, nearestRatio, normalizeFeather, hasFeather, templateLayers, tileRect, toneForTile,
+  boundsOf, expansionTilesFrom, isOutwardExpansionTile, keyOf, labelForTile, normalizeFeather, hasFeather, rankExpansionTiles, templateLayers, tileRect, toneForTile,
 } from './geometry.js';
 import {
   baseName, canvasToBlob, createCanvas, downloadBlob, featheredCanvas, loadImage, releaseImage, renderTemplate, safeName, shrinkReference, styleReferenceBlob,
@@ -18,8 +18,8 @@ import {
   CUSTOM_LAYER_COUNT, DEFAULT_LAYER_PROMPTS, DERIVED_LAYERS, LAYERING_PRESETS, LAYERS, LAYER_LABELS, LAYER_SHORT, PRESET_HINTS, PRESET_LAYERS, layerGenerationPlan, layerGenerationPrompt, layeringPlan, loadPromptSettings, savePromptSettings,
 } from './layers.js';
 import {
-  ASPECT_RATIOS, DEFAULT_RATIO, EXPAND_PROMPT, GenerationAborted, MAX_ART_STYLE_LENGTH, MAX_STYLE_REFERENCES, PERSPECTIVES, aspectOf, basePrompt, expandPrompt, fetchResult,
-  fetchResults, generateImage, loadImageModels, releaseReferences, releaseResult, tilePrompt, uploadReference,
+  ASPECT_RATIOS, DEFAULT_RATIO, DEFAULT_RESOLUTION, EXPAND_PROMPT, GenerationAborted, MAX_ART_STYLE_LENGTH, MAX_STYLE_REFERENCES, MAP_IMAGE_FORMATS, PERSPECTIVES, aspectOf, basePrompt, expandPrompt, fetchResult,
+  fetchResults, generateImage, loadImageModels, mapImageFormat, releaseReferences, releaseResult, tilePrompt, uploadReference,
 } from './generation.js';
 import { flush as flushCleanup } from './cleanup.js';
 import { createLayoutEditor } from './layout-editor.js';
@@ -51,7 +51,7 @@ const state = {
   hideBorders: false,
   hideCards: false,
   hiddenTiles: {},
-  perspective: 'topdown',
+  perspective: null,
   batch: 4,                // "同时生成": tiles generated at once (4 or 8)
 };
 // Prompts from the settings dialog, kept in localStorage (not in the state ZIP).
@@ -115,6 +115,25 @@ function imageFor(key, layer = state.activeLayer) {
 }
 const overallFor = key => imageFor(key, 'overall');
 const hasOverall = key => Boolean(overallFor(key));
+const sourceFormat = () => mapImageFormat(state.source?.width, state.source?.height);
+
+function requireSourceFormat() {
+  const format = sourceFormat();
+  if (!format) throw new Error('主图尺寸不符合 Banana3 的 4K 或 8K 画幅，请查看使用说明并重新导入主图');
+  return format;
+}
+
+function confirmExpansionPerspective(value) {
+  if (state.perspective) return true;
+  if (!PERSPECTIVES.some(item => item.value === value)) {
+    toast('请先选择扩图视角', 'error');
+    return false;
+  }
+  state.perspective = value;
+  render();
+  markDirty();
+  return true;
+}
 const featherFor = key => state.feathers[key] || normalizeFeather();
 
 function stageInfo() {
@@ -164,10 +183,7 @@ function featherControls(key) {
   </div>`;
 }
 
-/**
- * Card shown on the selected tile. The centre image uses the same card: its overall layer is the
- * imported map, so it has no upload/download/generate/unload there, only 扩展 and 自定义分层.
- */
+/** Card shown on the selected tile. Centre actions operate on the source map. */
 function actionsHtml(key) {
   const k = escapeHtml(key);
   const busy = isBusy(key);
@@ -175,14 +191,20 @@ function actionsHtml(key) {
   const center = key === CENTER_KEY;
   const btn = (action, label, { primary = false, disabled = false, danger = false } = {}) =>
     `<button type="button" class="ms-act-btn${primary ? ' is-primary' : ''}${danger ? ' is-danger' : ''}" data-ms-action="${action}" data-ms-key="${k}" ${disabled ? 'disabled' : ''}>${label}</button>`;
-  const centerRows = [btn('tile-expand', '扩展'), btn('tile-layering', '自定义分层', { disabled: busy })];
+  const centerRows = [
+    btn('pick-source', '上传', { disabled: busy }),
+    btn('download-source', '下载', { primary: true }),
+    btn('open-generate', 'AI生成', { disabled: busy }),
+    btn('tile-expand', '扩展'),
+    btn('tile-layering', '分层生产', { disabled: busy }),
+  ];
   const rows = state.activeLayer === 'overall' && center ? centerRows : state.activeLayer === 'overall'
     ? [
       btn('tile-upload', '上传', { disabled: busy }),
       btn('tile-template', '下载', { primary: true, disabled: busy }),
-      btn('tile-generate', busy ? '生成中…' : 'API生成', { disabled: busy }),
+      btn('tile-generate', busy ? '生成中…' : 'AI生成', { disabled: busy }),
       ...(done
-        ? [btn('tile-expand', '扩展'), btn('tile-layering', '自定义分层', { disabled: busy }), btn('tile-remove', '卸载图片', { danger: true })]
+        ? [btn('tile-expand', '扩展'), btn('tile-layering', '分层生产', { disabled: busy }), btn('tile-remove', '卸载图片', { danger: true })]
         : [btn('tile-delete', '删除空框', { danger: true })]),
     ]
     : layerButtons(key, btn);
@@ -193,7 +215,7 @@ function actionsHtml(key) {
 
 /**
  * Buttons for a derived layer (地表 / 蒙版 / 其他层): upload, download and unload that layer, and
- * 「分层生成」, which produces 地表、蒙版 and the 其他层 with a prompt in one request.
+ * the same 分层生产 dialog as the overall tile.
  */
 function layerButtons(key, btn) {
   const layer = state.activeLayer;
@@ -203,7 +225,7 @@ function layerButtons(key, btn) {
   return [
     btn('tile-upload', `上传${short}`, { disabled: busy }),
     ...(has ? [btn('tile-layer-download', `下载${short}`)] : []),
-    btn('tile-generate-layers', busy ? '生成中…' : '分层生成', { primary: true, disabled: busy || !hasOverall(key) }),
+    btn('tile-layering', '分层生产', { primary: true, disabled: busy || !hasOverall(key) }),
     ...(has ? [btn('tile-layer-remove', `卸载${short}`, { danger: true, disabled: busy })] : []),
   ];
 }
@@ -221,12 +243,21 @@ function labelHtml(key, tile) {
 function render() {
   const info = stageInfo();
   $('emptyHint').classList.toggle('hidden', Boolean(info));
-  $('importLabel').textContent = info ? '重新导入图片' : '导入图片';
+  $('perspectiveSelect').disabled = Boolean(info);
+  $('perspectiveSelect').value = info ? state.perspective || '' : generateState.perspective;
+  const sourceAction = $('sourceActionBtn');
+  const action = info ? 'reset-project' : 'pick-source';
+  if (sourceAction.dataset.msAction !== action) {
+    sourceAction.dataset.msAction = action;
+    $('importLabel').textContent = info ? '清空画布' : '导入图片';
+    sourceAction.firstElementChild.outerHTML = `<i data-lucide="${info ? 'trash-2' : 'upload'}" class="w-4 h-4"></i>`;
+    refreshIcons(sourceAction);
+  }
   document.querySelectorAll('[data-ms-need="source"]').forEach(el => { el.disabled = !info; });
+  updateTaskInfo();
   viewportEl.classList.toggle('ms-hide-borders', state.hideBorders);
   $('bordersBtn').innerHTML = state.hideBorders ? '显示<br>边框' : '隐藏<br>边框';
-  $('cardsLabel').textContent = state.hideCards ? '显示卡片' : '隐藏卡片';
-  // The eye button and the right-hand "隐藏卡片" button are one switch, as on the original page.
+  // The eye button (bottom left) shows or hides every tile card, as on the original page.
   const eye = $('eyeBtn');
   const eyeText = state.hideCards ? '显示全部卡片' : '隐藏全部卡片';
   eye.setAttribute('aria-pressed', String(state.hideCards));
@@ -235,11 +266,6 @@ function render() {
   const eyeIcon = `<i data-lucide="${state.hideCards ? 'eye' : 'eye-off'}" class="w-4 h-4"></i>`;
   eye.innerHTML = eyeIcon;
   refreshIcons(eye);
-  const cardsBtn = $('cardsBtn');
-  cardsBtn.setAttribute('aria-pressed', String(state.hideCards));
-  cardsBtn.title = eyeText;
-  cardsBtn.firstElementChild.outerHTML = eyeIcon;
-  refreshIcons(cardsBtn);
   renderLayerTabs();
   const layerAll = $('layerAllBtn');
   layerAll.classList.toggle('hidden', !info || state.activeLayer === 'overall');
@@ -316,6 +342,7 @@ function overlayHtml(info) {
 // tile keeps showing its previous preview (or the plain image), and the finished blob is swapped into
 // the <img> in place. A newer click makes the older job skip its work.
 const featherCache = new Map();
+
 function featheredUrl(key, entry, rect, feather, layer = 'overall') {
   const id = `${entry.url}|${Math.round(rect.width)}|${Math.round(rect.height)}|${feather.top}|${feather.right}|${feather.bottom}|${feather.left}`;
   const cacheKey = `${layer}|${key}`;
@@ -357,6 +384,7 @@ function applyFeatherPreview(cacheKey) {
   const img = selector && stageEl.querySelector(selector);
   if (img) img.src = url;
 }
+
 /** Drop every cached feathered image of a tile (all layers). */
 function forgetFeather(key) {
   for (const cacheKey of [...featherCache.keys()]) {
@@ -377,7 +405,6 @@ function renderLayerTabs() {
 }
 
 function imageCount() {
-
   let count = 0;
   for (const key of Object.keys(allTiles())) if (hasOverall(key)) count++;
   Object.values(state.layerImages).forEach(items => { count += Object.keys(items).length; });
@@ -389,7 +416,6 @@ function updateStats() {
   const mem = memoryMb();
   $('statMemory').textContent = `${mem} MB`;
   $('memoryCard').classList.toggle('is-warning', mem > MEMORY_LIMIT_MB);
-
   $('memoryCard').title = mem > MEMORY_LIMIT_MB ? `已超过内存保护上限 ${MEMORY_LIMIT_MB} MB，自动扩图会暂停` : '';
 }
 
@@ -398,9 +424,13 @@ function updateTaskInfo() {
   const total = runtime.busy.size;
   const bar = $('genStatus');
   bar.classList.toggle('hidden', !total && !runtime.auto.running);
-  $('genStatusText').textContent = total ? `正在生成 ${total} 块` : '自动扩图中';
-  $('autoLabel').textContent = runtime.auto.running ? '停止自动扩图' : '全自动扩图';
-  $('autoBtn').disabled = !state.source;
+  const expanding = runtime.auto.kind === 'expand';
+  const draining = expanding && runtime.auto.stop;
+  $('genStatusText').textContent = draining ? '正在接收本轮结果…' : total ? `正在生成 ${total} 块` : '自动扩图中';
+  $('autoLabel').textContent = draining ? '等待本轮完成' : expanding ? '停止自动扩图' : '全自动扩图';
+  $('autoBtn').disabled = !state.source || draining || (runtime.auto.running && !expanding);
+  $('genStopBtn').textContent = expanding ? '停止自动扩图' : '取消生成';
+  $('genStopBtn').disabled = draining;
 }
 
 function fitView() {
@@ -423,15 +453,19 @@ function zoomAt(factor, cx, cy) {
 }
 
 // ---------------------------------------------------------------- source/tile management
-function validateImageFile(file) {
+function validateImageFile(file, maxBytes = MAX_SOURCE_BYTES) {
   if (!file) return '请选择图片文件';
   if (!/^image\/(png|jpeg|webp)$/.test(file.type)) return '仅支持 PNG、JPG、WebP 图片';
-  if (file.size > MAX_SOURCE_BYTES) return `图片不能超过 ${MAX_SOURCE_BYTES / 1024 / 1024}MB`;
+  if (file.size > maxBytes) return `图片不能超过 ${maxBytes / 1024 / 1024}MB`;
   return '';
 }
 
-async function decodeChecked(blob, name) {
+async function decodeChecked(blob, name, expected = null) {
   const entry = await loadImage(blob, name);
+  if (expected && (entry.width !== expected.width || entry.height !== expected.height)) {
+    releaseImage(entry);
+    throw new Error(`图片尺寸为 ${entry.width}×${entry.height}，需要 ${expected.width}×${expected.height}`);
+  }
   if (entry.width * entry.height > MAX_SOURCE_PIXELS) {
     releaseImage(entry);
     throw new Error('图片像素超过 6400 万，请缩小后导入');
@@ -451,15 +485,20 @@ function resetState() {
   runtime.session++;
   clearImages();
   Object.assign(state, {
-    source: null, tiles: {}, tileImages: {}, layerImages: {}, feathers: {}, activeLayer: 'overall', selectedKey: CENTER_KEY,
+    source: null, perspective: null, tiles: {}, tileImages: {}, layerImages: {}, feathers: {}, activeLayer: 'overall', selectedKey: CENTER_KEY,
     pan: { x: 0, y: 0 }, zoom: 1, hiddenTiles: {},
   });
 }
 
-async function setSource(blob, name) {
-  const entry = await decodeChecked(blob, name);
+async function setSource(blob, name, { perspective = null, expected = null } = {}) {
+  const entry = await decodeChecked(blob, name, expected);
+  if (!mapImageFormat(entry.width, entry.height)) {
+    releaseImage(entry);
+    throw new Error(`主图尺寸 ${entry.width}×${entry.height} 不符合 Banana3 的 4K 或 8K 画幅，请查看使用说明中的尺寸表`);
+  }
   resetState();
   state.source = entry;
+  state.perspective = perspective;
   runtime.controller.abort();
   runtime.controller = new AbortController();
   // The four neighbours appear straight away; nothing needs to be clicked to start expanding.
@@ -471,7 +510,7 @@ async function setSource(blob, name) {
 }
 
 async function importSource(file) {
-  const problem = validateImageFile(file);
+  const problem = validateImageFile(file, 160 * 1024 * 1024);
   if (problem) { toast(problem, 'error'); return; }
   if (state.source && !(await confirmReplace('导入新地图会替换当前项目。'))) return;
   try { await setSource(file, file.name); toast('地图已导入', 'success'); } catch (error) { toast(errorText(error), 'error'); }
@@ -579,7 +618,7 @@ function trackedGenerate(id, args) {
   return generateImage({
     ...args,
     model: currentModel(),
-    signal: runtime.controller.signal,
+    signal: args.signal || runtime.controller.signal,
     onStatus: status => { runtime.taskStatus.set(id, STATUS_TEXT[status] || status); render(); },
   });
 }
@@ -601,7 +640,7 @@ async function templateBlob(key, tile, layout = null) {
 
 /**
  * Generate the overall-layer image for an empty (or re-rolled) tile from its finished neighbours.
- * `custom` comes from the "本次 API 生成提示词" dialog: { extra, artStyle, layout, styleKeys }.
+ * `custom` comes from the "AI生成" dialog: { extra, artStyle, layout, styleKeys }.
  * Without it (auto expand) the page-wide prompt is used.
  */
 async function generateTile(key, { silent = false, custom = null } = {}) {
@@ -609,11 +648,14 @@ async function generateTile(key, { silent = false, custom = null } = {}) {
   if (!tile || key === CENTER_KEY || !state.source) return null;
   const id = `overall:${key}`;
   if (runtime.busy.has(id)) return null;
+  const source = state.source;
+  const signal = runtime.controller.signal;
   setBusy(id, true, '准备中');
   render();
   let generated = null;
   const references = [];
   try {
+    const format = requireSourceFormat();
     const layout = custom?.layout || null;
     const { blob, count, width, height } = await templateBlob(key, tile, layout);
     if (!count) throw new Error('周边没有已完成的图片可作参考，请先生成或上传相邻图块');
@@ -631,11 +673,10 @@ async function generateTile(key, { silent = false, custom = null } = {}) {
     } else {
       prompt = expandPrompt(state.perspective, '', prompts.expand);
     }
-    // The tile keeps the aspect of the centre image, whatever frame the first map was generated in.
-    generated = await trackedGenerate(id, { prompt, references, ratio: tileRatio(tile) });
-    const entry = await fetchResult(generated, blob => decodeChecked(blob, `tile_${safeName(key)}.png`), runtime.controller.signal);
+    generated = await trackedGenerate(id, { prompt, references, ratio: format.ratio, resolution: format.resolution, signal });
+    const entry = await fetchResult(generated, blob => decodeChecked(blob, `tile_${safeName(key)}.png`, format), signal);
     // The tile may have been deleted or the project replaced while waiting.
-    if (!state.tiles[key]) { releaseImage(entry); return null; }
+    if (state.source !== source || state.tiles[key] !== tile) { releaseImage(entry); return null; }
     const wiped = replaceTileImage(key, entry);
     if (wiped && !silent) toast('图块已重新生成，原有分层已失效', 'info');
     markDirty();
@@ -653,44 +694,57 @@ async function generateTile(key, { silent = false, custom = null } = {}) {
   }
 }
 
-const tileRatio = tile => nearestRatio(tile.w * state.source.width, tile.h * state.source.height);
 /** Base prompt shown read-only in the tile dialog: the page-wide expansion prompt with the perspective. */
-const tileBasePrompt = () => expandPrompt(state.perspective, '', prompts.expand);
+const tileBasePrompt = (perspective = state.perspective) => perspective ? expandPrompt(perspective, '', prompts.expand) : prompts.expand;
 
-/**
- * 分层生成: one request returns every layer of one tile, in plan order — 地表层, 蒙版层, then the
- * 其他层 that have a prompt. The reference is the tile's overall image. Existing layer images are
- * replaced. When the model returns a different number of images nothing is written.
- */
-async function generateLayers(key, { silent = false } = {}) {
-  const base = overallFor(key);
-  if (!base) return;
-  const plan = layerGenerationPlan(prompts.layers);
-  const id = `layers:${key}`;
-  if (runtime.busy.has(id)) return;
-  setBusy(id, true, '准备中');
-  render();
-  let generated = null;
+async function requestLayerImages(key, base, plan, signal, onStatus) {
+  let generated;
   const references = [];
   const entries = [];
   try {
+    const format = requireSourceFormat();
     references.push(await uploadReference(await shrinkReference(base.blob), `layers_ref_${safeName(key)}.png`));
-    generated = await trackedGenerate(id, { prompt: layerGenerationPrompt(plan), references, ratio: nearestRatio(base.width, base.height) });
+    generated = await generateImage({
+      model: currentModel(), prompt: layerGenerationPrompt(plan), references,
+      ratio: format.ratio, resolution: format.resolution, signal, onStatus,
+    });
     const count = generated.images.length;
     if (count !== plan.length) throw new Error(`需要 ${plan.length} 张分层图片，模型返回了 ${count} 张，请重新生成`);
-    entries.push(...await fetchResults(generated, (blob, index) => decodeChecked(blob, `${plan[index].layer}_${safeName(key)}.png`), runtime.controller.signal));
-    // The overall image may have been replaced or the project reset while waiting.
-    if (overallFor(key) !== base) return;
-    plan.forEach((item, index) => setLayerImage(item.layer, key, entries[index]));
-    entries.length = 0;
-    markDirty();
-    if (!silent) toast(`分层已生成：${plan.map(item => item.label).join('、')}`, 'success');
+    await fetchResults(generated, async (blob, index) => {
+      const entry = await decodeChecked(blob, `${plan[index].layer}_${safeName(key)}.png`, format);
+      entries.push(entry);
+      return entry;
+    }, signal);
+    if (signal.aborted) throw new GenerationAborted();
+    return entries;
   } catch (error) {
-    if (!silent) handleGenerationError(error); else throw error;
-  } finally {
     entries.forEach(releaseImage);
+    throw error;
+  } finally {
     releaseReferences(references);
     releaseResult(generated);
+  }
+}
+
+/** Batch production writes the returned layers to their planned destinations. */
+async function generateLayers(key, plan) {
+  const base = overallFor(key);
+  if (!base || isBusy(key)) return;
+  const id = `layers:${key}`;
+  setBusy(id, true, '准备中');
+  render();
+  let entries = [];
+  try {
+    entries = await requestLayerImages(key, base, plan, runtime.controller.signal, status => {
+      runtime.taskStatus.set(id, STATUS_TEXT[status] || status);
+      render();
+    });
+    if (overallFor(key) !== base) return;
+    plan.forEach((item, index) => setLayerImage(item.layer, key, entries[index]));
+    entries = [];
+    markDirty();
+  } finally {
+    entries.forEach(releaseImage);
     setBusy(id, false);
     render();
     sweepServerCopies();
@@ -726,52 +780,56 @@ const concurrency = () => concurrencyOf(state.batch);
 
 /** Right-hand button: open the dialog, or stop a run that is already going. */
 function toggleAutoExpand() {
-  if (runtime.auto.running) { stopGeneration(); return; }
+  if (runtime.auto.kind === 'expand') { stopAutoExpand(); return; }
+  if (runtime.auto.running) return;
   if (!state.source) { openGenerate(); return; }
+  $('autoPerspectiveField').classList.toggle('hidden', Boolean(state.perspective));
+  $('autoPerspective').value = '';
   $('autoDialog').showModal();
 }
 
 async function autoExpand() {
-  if (!state.source || runtime.auto.running || !guardGeneration()) return;
+  if (!state.source || runtime.auto.running) return;
   const target = readCount('autoCount', 4, 1, 100);
   const limit = concurrency();
-  runtime.auto = { running: true, stop: false };
+  const source = state.source;
+  const run = { kind: 'expand', running: true, stop: false };
+  runtime.auto = run;
   $('autoProgress').classList.remove('hidden');
   updateTaskInfo();
+  const attempted = new Set();
   let done = 0;
   let failed = 0;
-  let skipped = 0;
   try {
-    while (done + failed + skipped < target && !runtime.auto.stop) {
-      let empties = Object.keys(state.tiles).filter(key => !hasOverall(key) && !runtime.busy.has(`overall:${key}`));
-      if (!empties.length) {
-        let added = 0;
-        for (const key of Object.keys(state.tileImages)) added += expandFrom(key);
-        if (!added) break;
-        render();
-        empties = Object.keys(state.tiles).filter(key => !hasOverall(key));
-      }
-      const batch = empties.slice(0, Math.min(limit, target - done - failed - skipped));
+    while (attempted.size < target && !run.stop && state.source === source) {
+      // Make the candidates from newly completed tiles available before each ranking.
+      let added = 0;
+      for (const key of [CENTER_KEY, ...Object.keys(state.tileImages)]) added += expandFrom(key);
+      if (added) { render(); markDirty(); }
+      const keys = rankExpansionTiles(allTiles(), hasOverall, key => !attempted.has(key) && !isBusy(key));
+      const batch = keys.slice(0, Math.min(limit, target - attempted.size));
       if (!batch.length) break;
-      await runWithLimit(batch, limit, async key => {
+      batch.forEach(key => attempted.add(key));
+      let finished = 0;
+      await Promise.all(batch.map(async key => {
         try {
-          const entry = await generateTile(key, { silent: true });
-          // null without an error means the tile was removed or the project replaced meanwhile.
-          if (entry) done++;
+          if (await generateTile(key, { silent: true })) done++;
         } catch (error) {
-          // Giving up on a task the user stopped waiting for is not a generation failure.
-          if (error instanceof GenerationAborted || error?.name === 'AbortError') { skipped++; return; }
+          if (error instanceof GenerationAborted || error?.name === 'AbortError') return;
           failed++;
           handleGenerationError(error);
-          // A quota or permission failure will repeat for every remaining tile.
-          if (error?.code === 'storage_quota_exceeded' || error?.status === 403 || error?.status === 413) runtime.auto.stop = true;
+          if (error?.code === 'storage_quota_exceeded' || error?.status === 403 || error?.status === 413) run.stop = true;
+        } finally {
+          finished++;
+          const settled = attempted.size - batch.length + finished;
+          $('autoProgressBar').style.width = `${Math.round(settled / target * 100)}%`;
         }
-        $('autoProgressBar').style.width = `${Math.round(((done + failed + skipped) / target) * 100)}%`;
-      });
+      }));
       if (failed && !done) break;
     }
-    const stoppedNote = skipped ? `，${skipped} 张已停止等待（服务端仍会完成并计费）` : '';
-    toast(runtime.auto.stop ? `已停止：完成 ${done} 张，失败 ${failed} 张${stoppedNote}` : `自动扩图结束：完成 ${done} 张，失败 ${failed} 张`, failed ? 'error' : 'success');
+    if (state.source === source) {
+      toast(`${run.stop ? '自动扩图已停止' : '自动扩图结束'}：完成 ${done} 张，失败 ${failed} 张`, failed ? 'error' : 'success');
+    }
   } finally {
     runtime.auto = { running: false, stop: false };
     $('autoProgress').classList.add('hidden');
@@ -779,6 +837,12 @@ async function autoExpand() {
     updateTaskInfo();
     render();
   }
+}
+
+function stopAutoExpand() {
+  if (runtime.auto.kind !== 'expand' || runtime.auto.stop) return;
+  runtime.auto.stop = true;
+  updateTaskInfo();
 }
 
 function stopGeneration() {
@@ -890,6 +954,23 @@ async function exportPsd() {
 }
 
 // ---------------------------------------------------------------- project persistence
+/** The view/settings fields in the shape project.js stores them. */
+function cacheSettingsSource() {
+  return {
+    feathers: state.feathers,
+    activeLayer: state.activeLayer,
+    selectedKey: state.selectedKey,
+    horizontalOverlapPercent: state.hOverlap,
+    verticalOverlapPercent: state.vOverlap,
+    expandSplit: state.split,
+    pan: state.pan,
+    zoom: state.zoom,
+    hidePreviewBorders: state.hideBorders,
+    hiddenPreviewTiles: state.hiddenTiles,
+    perspective: state.perspective,
+  };
+}
+
 function snapshot() {
   const wrap = image => (image ? { blob: image.blob, name: image.name, width: image.width, height: image.height } : null);
   return {
@@ -943,6 +1024,7 @@ async function applyProject(data) {
 
 async function autosave() {
   if (!state.source || runtime.restoring) return;
+  const session = runtime.session;
   try {
     if (runtime.imagesDirty) {
       runtime.imagesDirty = false;
@@ -968,23 +1050,6 @@ async function autosave() {
 
 async function refreshCacheInfo() {
   try {
-/** The view/settings fields in the shape project.js stores them. */
-function cacheSettingsSource() {
-  return {
-    feathers: state.feathers,
-    activeLayer: state.activeLayer,
-    selectedKey: state.selectedKey,
-    horizontalOverlapPercent: state.hOverlap,
-    verticalOverlapPercent: state.vOverlap,
-    expandSplit: state.split,
-    pan: state.pan,
-    zoom: state.zoom,
-    hidePreviewBorders: state.hideBorders,
-    hiddenPreviewTiles: state.hiddenTiles,
-    perspective: state.perspective,
-  };
-}
-
     const size = await cache.size();
     $('cacheInfo').textContent = size ? `本地缓存 ${(size / 1024 / 1024).toFixed(1)} MB，刷新后自动恢复。缓存不能替代「保存状态」。` : '尚无本地缓存。缓存不能替代「保存状态」。';
   } catch (error) {
@@ -1011,49 +1076,6 @@ async function loadProject(file) {
   } catch (error) { toast(errorText(error), 'error'); }
 }
 
-/**
- * Append another project: its centre image is aligned to the selected empty tile and everything
- * else keeps its relative offset. Anything that would overwrite a finished tile aborts the merge.
- */
-async function appendProject(file) {
-  if (!file || !state.source) return;
-  const anchorKey = state.selectedKey;
-  if (anchorKey === CENTER_KEY || hasOverall(anchorKey) || !state.tiles[anchorKey]) {
-    toast('请先在画布上选中一个空图块作为附加位置', 'error');
-    return;
-  }
-  try {
-    const data = await unpackProject(file);
-    if (!data.source) throw new Error('该项目没有中心图，无法附加');
-    const anchor = state.tiles[anchorKey];
-    const placed = { [CENTER_KEY]: { tile: { ...CENTER_TILE }, image: data.source } };
-    for (const [key, image] of Object.entries(data.tileImages)) if (data.tiles[key]) placed[key] = { tile: data.tiles[key], image };
-    // Shift so the incoming top-left-most image lands on the chosen tile.
-    const frames = Object.values(placed).map(item => item.tile);
-    const minY = Math.min(...frames.map(t => t.y));
-    const topRow = Object.values(placed).filter(item => Math.abs(item.tile.y - minY) < 1e-4);
-    const left = topRow.reduce((a, b) => (a.tile.x <= b.tile.x ? a : b));
-    const dx = anchor.x - left.tile.x;
-    const dy = anchor.y - left.tile.y;
-    const additions = [];
-    for (const item of Object.values(placed)) {
-      const tile = { ...item.tile, x: item.tile.x + dx, y: item.tile.y + dy };
-      const key = keyOf(tile);
-      if (hasOverall(key)) throw new Error(`附加位置与现有图片重叠（${key}），已取消，当前项目未改动`);
-      additions.push({ key, tile, image: item.image });
-    }
-    const decoded = [];
-    for (const item of additions) decoded.push({ ...item, entry: await decodeChecked(item.image.blob, item.image.name) });
-    for (const item of decoded) {
-      state.tiles[item.key] = item.tile;
-      state.tileImages[item.key] = item.entry;
-    }
-    render();
-    markDirty();
-    toast(`已附加 ${decoded.length} 张图片`, 'success');
-  } catch (error) { toast(errorText(error), 'error'); }
-}
-
 // ---------------------------------------------------------------- controls
 function syncControls() {
   $('hOverlap').value = state.hOverlap;
@@ -1062,7 +1084,6 @@ function syncControls() {
   $('vOverlapValue').textContent = `${state.vOverlap}%`;
   paintRange($('hOverlap'));
   paintRange($('vOverlap'));
-  $('perspectiveSelect').value = state.perspective;
   $('batchSelect').value = String(state.batch);
 }
 
@@ -1085,6 +1106,8 @@ async function initModels() {
 // ---------------------------------------------------------------- custom generate dialog
 const generateState = {
   ratio: DEFAULT_RATIO,
+  resolution: DEFAULT_RESOLUTION,
+  perspective: 'topdown',
   layout: null,          // structured layout { strokes, labels, elements }; stays editable
   result: null,          // { blob, url } once a map has been generated
   controller: null,
@@ -1093,9 +1116,11 @@ const generateState = {
 
 function renderSegments() {
   $('perspectiveSeg').innerHTML = PERSPECTIVES.map(item =>
-    `<button type="button" class="ms-seg-btn" role="radio" data-ms-action="pick-perspective" data-ms-value="${item.value}" aria-pressed="${state.perspective === item.value}" aria-checked="${state.perspective === item.value}">${item.label}</button>`).join('');
+    `<button type="button" class="ms-seg-btn" role="radio" data-ms-action="pick-perspective" data-ms-value="${item.value}" aria-pressed="${generateState.perspective === item.value}" aria-checked="${generateState.perspective === item.value}">${item.label}</button>`).join('');
   $('ratioSeg').innerHTML = ASPECT_RATIOS.map(item =>
     `<button type="button" class="ms-seg-btn" role="radio" data-ms-action="pick-ratio" data-ms-value="${item.value}" aria-pressed="${generateState.ratio === item.value}" aria-checked="${generateState.ratio === item.value}">${item.label}</button>`).join('');
+  $('resolutionSeg').innerHTML = Object.keys(MAP_IMAGE_FORMATS).map(value =>
+    `<button type="button" class="ms-seg-btn" role="radio" data-ms-action="pick-resolution" data-ms-value="${value}" aria-pressed="${generateState.resolution === value}" aria-checked="${generateState.resolution === value}">${value.toUpperCase()}</button>`).join('');
 }
 
 /** Everything in the dialog that depends on the form: the run button, the layout summary and the character count. */
@@ -1171,6 +1196,9 @@ async function runBaseGenerate() {
   if (!details) { toast('请填写地图描述', 'error'); return; }
   if (!guardGeneration()) return;
   const { width, height } = aspectOf(generateState.ratio);
+  const { ratio, resolution, perspective } = generateState;
+  const [expectedWidth, expectedHeight] = MAP_IMAGE_FORMATS[resolution][ratio];
+  const expected = { width: expectedWidth, height: expectedHeight };
   const controller = new AbortController();
   generateState.controller = controller;
   generateState.busy = true;
@@ -1181,14 +1209,14 @@ async function runBaseGenerate() {
   try {
     const hasLayout = layoutSize(generateState.layout) > 0;
     if (hasLayout) references.push(await uploadReference(await layoutReference(), 'layout.png'));
-    const prompt = basePrompt({ perspective: state.perspective, details, layoutText: hasLayout ? layoutPrompt(generateState.layout, width, height) : '' });
+    const prompt = basePrompt({ perspective, details, layoutText: hasLayout ? layoutPrompt(generateState.layout, width, height) : '' });
     generated = await generateImage({
-      model: currentModel(), prompt, references, ratio: generateState.ratio, signal: controller.signal,
+      model: currentModel(), prompt, references, ratio, resolution, signal: controller.signal,
       onStatus: status => { $('generateStatus').textContent = `${STATUS_TEXT[status] || status}…`; },
     });
     // The preview needs the bytes in the browser; the server copy is released once they are decoded.
-    const blob = await fetchResult(generated, async downloaded => { await loadImage(downloaded).then(releaseImage); return downloaded; }, controller.signal);
-    generateState.result = { blob, url: URL.createObjectURL(blob) };
+    const blob = await fetchResult(generated, async downloaded => { await decodeChecked(downloaded, 'preview.png', expected).then(releaseImage); return downloaded; }, controller.signal);
+    generateState.result = { blob, url: URL.createObjectURL(blob), perspective, expected };
     $('generatePreview').src = generateState.result.url;
     $('generateStatus').textContent = '';
   } catch (error) {
@@ -1213,9 +1241,8 @@ async function useBaseGenerate() {
   if (!generateState.result) return;
   if (state.source && !(await confirmReplace('使用这张地图会替换当前项目。'))) return;
   try {
-    await setSource(generateState.result.blob, `generated_${Date.now()}.png`);
-    // The frame chosen for the base map also becomes the page's perspective, as in the original page.
-    $('perspectiveSelect').value = state.perspective;
+    const { blob, perspective, expected } = generateState.result;
+    await setSource(blob, `generated_${Date.now()}.png`, { perspective, expected });
     closeGenerate();
   } catch (error) { toast(errorText(error), 'error'); }
 }
@@ -1255,10 +1282,10 @@ $('layoutDialog').addEventListener('cancel', () => {});
 $('detailsInput').addEventListener('input', syncGenerateForm);
 
 // ---------------------------------------------------------------- tile API generate dialog
-// The original page's "本次 API 生成提示词": the tile's own request, layout, art style and style
-// references, then the task is submitted. Ratio and resolution follow the tile and cannot change.
+// The original page's "AI生成": the tile's own request, layout, art style and style
+// references, then the task is submitted. The ratio and resolution follow the source map.
 const LAST_EXTRA_KEY = 'mediaforge.mapStitch.lastExtraPrompt';
-const tileDialog = { key: '', session: -1, layout: null, styleOpen: false, styleKeys: [] };
+const tileDialog = { key: '', session: -1, perspective: null, layout: null, styleOpen: false, styleKeys: [] };
 
 function readLastExtra() {
   try { return localStorage.getItem(LAST_EXTRA_KEY) || ''; } catch { return ''; }
@@ -1277,8 +1304,8 @@ function styleCandidates(key) {
 function openTileDialog(key) {
   const tile = tileOf(key);
   if (!tile || key === CENTER_KEY || !state.source) return;
-  if (isBusy(key)) { toast('该块正在 API 生成中', 'info'); return; }
-  Object.assign(tileDialog, { key, session: runtime.session, layout: null, styleOpen: false, styleKeys: [] });
+  if (isBusy(key)) { toast('该图块正在生成图片', 'info'); return; }
+  Object.assign(tileDialog, { key, session: runtime.session, perspective: state.perspective, layout: null, styleOpen: false, styleKeys: [] });
   $('tileExtraPrompt').value = readLastExtra();
   $('tileArtToggle').checked = false;
   $('tileArtInput').value = '';
@@ -1300,10 +1327,15 @@ function syncTileDialog() {
   const tile = tileOf(key);
   if (!tile) return;
   $('tileDialogLabel').textContent = labelForTile(tile) || key;
-  $('tileBasePrompt').value = tileBasePrompt();
-  $('tileRatio').textContent = tileRatio(tile);
+  const format = sourceFormat();
+  const perspective = state.perspective || tileDialog.perspective;
+  $('tileBasePrompt').value = tileBasePrompt(perspective);
+  $('tileRatio').textContent = format?.ratio || '不支持的尺寸';
+  $('tileResolution').textContent = format ? `${format.resolution.toUpperCase()} · ${format.width}×${format.height}` : '不支持的尺寸';
+  $('tilePerspectiveHint').textContent = state.perspective ? '与主图视角一致' : '为上传的主图选择扩图视角';
   $('tilePerspectiveSeg').innerHTML = PERSPECTIVES.map(item =>
-    `<button type="button" class="ms-seg-btn" role="radio" data-ms-action="pick-tile-perspective" data-ms-value="${item.value}" aria-pressed="${state.perspective === item.value}" aria-checked="${state.perspective === item.value}">${item.label}</button>`).join('');
+    `<button type="button" class="ms-seg-btn" role="radio" data-ms-action="pick-tile-perspective" data-ms-value="${item.value}" aria-pressed="${perspective === item.value}" aria-checked="${perspective === item.value}" ${state.perspective ? 'disabled' : ''}>${item.label}</button>`).join('');
+  $('tileRunBtn').disabled = !format || !perspective;
   const strokes = tileDialog.layout?.strokes.length ?? 0;
   const elements = tileDialog.layout?.elements?.length ?? 0;
   const summary = [strokes ? `${strokes} 笔布局引导` : '', elements ? `${elements} 个图片元素` : ''].filter(Boolean).join('、');
@@ -1369,7 +1401,7 @@ function openTileLayout() {
 
 async function runTileDialog() {
   if (!tileDialogFresh()) return;
-  if (!guardGeneration()) return;
+  if (!guardGeneration() || !sourceFormat() || !confirmExpansionPerspective(tileDialog.perspective)) return;
   const extra = $('tileExtraPrompt').value;
   const custom = {
     extra,
@@ -1414,15 +1446,13 @@ function saveSettings() {
 }
 
 // ---------------------------------------------------------------- custom layering
-// The original page's 自定义分层: pick a layering method, run one request per layer, then choose for
-// every result which layer it goes to (or skip it) and apply them together.
-const layering = { key: '', session: -1, preset: 'default', rows: Array(CUSTOM_LAYER_COUNT).fill(''), plan: [], results: [], running: false, controller: null };
+const layering = { key: '', session: -1, preset: 'default', rows: Array(CUSTOM_LAYER_COUNT).fill(''), base: null, results: [], running: false, controller: null };
 
 function openLayering(key) {
   if (!overallFor(key)) return;
-  if (layersBusy(key)) { toast('该图块正在处理，请稍后重试', 'info'); return; }
+  if (layering.running || isBusy(key)) { toast('请等待当前图块处理结束', 'info'); return; }
   discardLayeringResults();
-  Object.assign(layering, { key, session: runtime.session, results: [], plan: [], running: false });
+  Object.assign(layering, { key, session: runtime.session, base: overallFor(key), results: [] });
   $('layeringStatus').textContent = '';
   syncLayering();
   $('layeringDialog').showModal();
@@ -1432,12 +1462,11 @@ const layeringLabel = key => (key === CENTER_KEY ? '主图' : labelForTile(tileO
 
 function syncLayering() {
   const picking = !layering.results.length;
-  $('layeringTitle').textContent = picking ? '选择分层方式' : `自定义分层 · ${layeringLabel(layering.key)}`;
+  $('layeringTitle').textContent = `分层生产 · ${layeringLabel(layering.key)}`;
   $('layeringPick').classList.toggle('hidden', !picking);
   $('layeringResults').classList.toggle('hidden', picking);
   $('layeringStartBtn').classList.toggle('hidden', !picking);
   $('layeringApplyBtn').classList.toggle('hidden', picking);
-  $('layeringRetryBtn').classList.toggle('hidden', !(picking && layering.plan.length && $('layeringStatus').dataset.failed === '1'));
   if (picking) {
     $('layeringPresets').innerHTML = LAYERING_PRESETS.map(item =>
       `<button type="button" class="ms-seg-btn" role="radio" data-ms-action="pick-layering-preset" data-ms-value="${item.value}" aria-pressed="${layering.preset === item.value}" aria-checked="${layering.preset === item.value}" ${layering.running ? 'disabled' : ''}>${item.label}</button>`).join('');
@@ -1452,7 +1481,7 @@ function syncLayering() {
     }
     const plan = currentLayeringPlan();
     $('layeringStartBtn').disabled = layering.running || !plan.length;
-    $('layeringStartBtn').querySelector('span').textContent = layering.running ? '正在分层…' : plan.length ? `开始分层（${plan.length} 次生成）` : '开始分层';
+    $('layeringStartBtn').querySelector('span').textContent = layering.running ? '生成中…' : '分层生成';
   } else {
     renderLayeringResults();
   }
@@ -1474,54 +1503,38 @@ function renderLayeringResults() {
   $('layeringApplyBtn').disabled = !layering.results.some(item => item.destination !== 'skip');
 }
 
-/** One request per layer of the plan, run with the page's 同时生成 limit. All results are kept in the dialog until applied. */
 async function runLayering() {
   const plan = currentLayeringPlan();
   if (!plan.length || layering.running || !guardGeneration()) return;
-  if (layering.session !== runtime.session || !overallFor(layering.key)) { $('layeringDialog').close(); toast('地图已更新，请重新打开自定义分层', 'info'); return; }
-  const { key } = layering;
-  const base = overallFor(key);
+  const { key, base } = layering;
+  if (layering.session !== runtime.session || overallFor(key) !== base) {
+    $('layeringDialog').close();
+    toast('地图已更新，请重新打开分层生产', 'info');
+    return;
+  }
   const controller = new AbortController();
-  Object.assign(layering, { running: true, controller, plan });
+  Object.assign(layering, { running: true, controller });
   runtime.layering.add(key);
-  $('layeringStatus').dataset.failed = '';
   render();
   syncLayering();
-  const results = Array(plan.length).fill(null);
-  let finished = 0;
-  let failure = null;
-  const status = () => { $('layeringStatus').textContent = `正在分层… 已完成 ${finished} / ${plan.length}`; };
-  status();
+  $('layeringStatus').textContent = `正在准备 ${plan.length} 个图层…`;
+  let entries = [];
   try {
-    await runWithLimit(plan.map((_, index) => index), concurrency(), async index => {
-      if (failure || controller.signal.aborted) return;
-      let generated = null;
-      const references = [];
-      try {
-        references.push(await uploadReference(await shrinkReference(base.blob), `layering_ref_${safeName(key)}_${index + 1}.png`));
-        generated = await generateImage({ model: currentModel(), prompt: plan[index].prompt, references, ratio: nearestRatio(base.width, base.height), signal: controller.signal });
-        results[index] = await fetchResult(generated, blob => decodeChecked(blob, `layering_${safeName(key)}_${index + 1}.png`), controller.signal);
-        finished++;
-        status();
-      } catch (error) {
-        failure ||= error;
-      } finally {
-        releaseReferences(references);
-        releaseResult(generated);
-      }
+    entries = await requestLayerImages(key, base, plan, controller.signal, status => {
+      $('layeringStatus').textContent = `${STATUS_TEXT[status] || status} · ${plan.length} 个图层`;
     });
-    if (controller.signal.aborted) throw new GenerationAborted();
-    if (failure) throw failure;
-    layering.results = plan.map((item, index) => ({ label: item.label, entry: results[index], destination: item.suggested }));
+    if (controller.signal.aborted) return;
+    if (layering.session !== runtime.session || overallFor(key) !== base) throw new Error('地图已更新，请重新打开分层生产');
+    layering.results = plan.map((item, index) => ({ label: item.label, entry: entries[index], destination: item.layer }));
+    entries = [];
     $('layeringStatus').textContent = '为每张结果选择写入的图层，或跳过。';
   } catch (error) {
-    results.forEach(entry => entry && releaseImage(entry));
     if (!(error instanceof GenerationAborted || error?.name === 'AbortError')) {
       $('layeringStatus').textContent = `分层失败：${errorText(error)}`;
-      $('layeringStatus').dataset.failed = '1';
       handleGenerationError(error);
     }
   } finally {
+    entries.forEach(releaseImage);
     layering.running = false;
     layering.controller = null;
     runtime.layering.delete(key);
@@ -1532,7 +1545,7 @@ async function runLayering() {
 }
 
 function applyLayering() {
-  if (layering.session !== runtime.session || !overallFor(layering.key)) { $('layeringDialog').close(); toast('地图已更新，分层结果已丢弃', 'info'); return; }
+  if (layering.session !== runtime.session || overallFor(layering.key) !== layering.base) { $('layeringDialog').close(); toast('地图已更新，分层结果已丢弃', 'info'); return; }
   const chosen = layering.results.filter(item => item.destination !== 'skip');
   if (!chosen.length) return;
   for (const item of chosen) setLayerImage(item.destination, layering.key, item.entry);
@@ -1558,7 +1571,6 @@ $('layeringDialog').addEventListener('input', event => {
   layering.rows[Number(row.dataset.msLayeringRow)] = row.value;
   const plan = currentLayeringPlan();
   $('layeringStartBtn').disabled = layering.running || !plan.length;
-  $('layeringStartBtn').querySelector('span').textContent = plan.length ? `开始分层（${plan.length} 次生成）` : '开始分层';
 });
 $('layeringDialog').addEventListener('change', event => {
   const select = event.target.closest('[data-ms-layering-dest]');
@@ -1599,20 +1611,39 @@ async function handleAction(action, target) {
   const [name, arg] = action.split(':');
   switch (name) {
     case 'pick-source': $('sourceInput').click(); break;
+    case 'download-source': {
+      const source = state.source;
+      if (source) downloadBlob(source.blob, source.name);
+      break;
+    }
     case 'pick-project': $('projectInput').click(); break;
-    case 'pick-append': $('appendInput').click(); break;
     case 'save-project': await saveProject(); break;
     case 'close-auto': $('autoDialog').close(); break;
-    case 'run-auto': $('autoDialog').close(); await autoExpand(); break;
+    case 'run-auto':
+      if (!sourceFormat()) { toast('主图尺寸不符合 Banana3 的 4K 或 8K 画幅，请重新导入主图', 'error'); break; }
+      if (!guardGeneration() || !confirmExpansionPerspective($('autoPerspective').value)) break;
+      $('autoDialog').close(); await autoExpand(); break;
     case 'auto-expand': toggleAutoExpand(); break;
     case 'open-cache': refreshCacheInfo(); $('cacheDialog').showModal(); break;
     case 'close-cache': $('cacheDialog').close(); break;
-    case 'open-help': $('helpDialog').showModal(); break;
+    case 'open-help':
+      $('sourceFormats').textContent = Object.entries(MAP_IMAGE_FORMATS).map(([resolution, ratios]) =>
+        `${resolution.toUpperCase()}：${Object.entries(ratios).map(([ratio, pixels]) => `${ratio} ${pixels.join('×')}`).join('、')}`).join('。');
+      $('helpDialog').showModal();
+      break;
     case 'close-help': $('helpDialog').close(); break;
     case 'reset-project': {
-      if (await confirmDialog({ title: '清空项目？', message: '当前项目和本地缓存都会被清除，此操作不可恢复。建议先保存状态。', confirmText: '清空', tone: 'danger' }) !== 'confirm') break;
+      if (await confirmDialog({ title: '清空画布？', message: '当前图片、图块和本地自动缓存将被清除。可先保存状态。', confirmText: '清空', tone: 'danger' }) !== 'confirm') break;
       $('cacheDialog').close();
-      stopGeneration(); resetState(); await cache.clear().catch(() => {}); render(); setLeaveGuard(false); refreshCacheInfo(); break;
+      stopGeneration();
+      clearTimeout(runtime.saveTimer);
+      resetState();
+      runtime.dirty = false;
+      setLeaveGuard(false);
+      render();
+      await cache.clear().catch(error => toast(errorText(error), 'error'));
+      refreshCacheInfo();
+      break;
     }
     case 'clear-cache': {
       if (await confirmDialog({ title: '清除本地缓存？', message: '只清除浏览器里的自动缓存，不影响当前页面中的项目。清除后刷新页面将无法自动恢复。', confirmText: '清除', tone: 'danger' }) !== 'confirm') break;
@@ -1621,8 +1652,13 @@ async function handleAction(action, target) {
     }
     case 'open-generate': openGenerate(); break;
     case 'close-generate': closeGenerate(); break;
-    case 'pick-perspective': state.perspective = target.dataset.msValue; $('perspectiveSelect').value = state.perspective; renderSegments(); markDirty(); break;
+    case 'pick-perspective':
+      generateState.perspective = target.dataset.msValue;
+      if (!state.source) $('perspectiveSelect').value = generateState.perspective;
+      renderSegments();
+      break;
     case 'pick-ratio': generateState.ratio = target.dataset.msValue; syncGenerateForm(); break;
+    case 'pick-resolution': generateState.resolution = target.dataset.msValue; syncGenerateForm(); break;
     case 'open-layout': openLayoutEditor(); break;
     case 'clear-layout': generateState.layout = null; syncGenerateForm(); break;
     case 'redo-generate': discardGenerated(); $('generateStatus').textContent = ''; syncGenerateForm(); break;
@@ -1642,8 +1678,7 @@ async function handleAction(action, target) {
     case 'open-tile-layout': openTileLayout(); break;
     case 'toggle-tile-style': toggleTileStyle(); break;
     case 'pick-tile-style': pickTileStyle(target.dataset.msValue); break;
-    case 'pick-tile-perspective': state.perspective = target.dataset.msValue; $('perspectiveSelect').value = state.perspective; syncTileDialog(); markDirty(); break;
-    case 'tile-generate-layers': if (guardGeneration()) await generateLayers(key); break;
+    case 'pick-tile-perspective': if (!state.perspective) { tileDialog.perspective = target.dataset.msValue; syncTileDialog(); } break;
     case 'tile-layer-download': {
       const item = imageFor(key, state.activeLayer);
       if (item) downloadBlob(item.blob, `${projectName()}_${safeName(key)}_${state.activeLayer}.png`);
@@ -1662,7 +1697,7 @@ async function handleAction(action, target) {
     case 'reset-layer-prompt': $(`settingsLayer-${target.dataset.msValue}`).value = DEFAULT_LAYER_PROMPTS[target.dataset.msValue] ?? ''; break;
     case 'close-layering': $('layeringDialog').close(); break;
     case 'pick-layering-preset': layering.preset = target.dataset.msValue; syncLayering(); break;
-    case 'start-layering': case 'retry-layering': await runLayering(); break;
+    case 'start-layering': await runLayering(); break;
     case 'apply-layering': applyLayering(); break;
     case 'tile-upload': pendingUpload = { key, layer: state.activeLayer }; $('tileInput').click(); break;
     case 'tile-remove': {
@@ -1672,19 +1707,20 @@ async function handleAction(action, target) {
       forgetFeather(key); render(); markDirty(); break;
     }
     case 'tile-delete': removeEmptyTile(key); render(); markDirty(); break;
-    case 'stop': stopGeneration(); break;
+    case 'stop': if (runtime.auto.kind === 'expand') stopAutoExpand(); else stopGeneration(); break;
     case 'generate-layer-all': {
-      if (!guardGeneration()) break;
+      if (runtime.auto.running || !guardGeneration()) break;
       const plan = layerGenerationPlan(prompts.layers);
       // A tile is done when every planned layer exists; tiles missing any of them are regenerated in full.
       const keys = Object.keys(allTiles()).filter(k => hasOverall(k) && plan.some(item => !imageFor(k, item.layer)));
       if (!keys.length) { toast('所有图块都已有分层', 'info'); break; }
       if (await confirmDialog({ title: '批量分层生成？', message: `将为 ${keys.length} 个图块各发 1 次请求，一次生成${plan.map(item => item.label).join('、')}，共 ${keys.length} 次计费。已有的分层图片会被替换。`, confirmText: '开始' }) !== 'confirm') break;
-      runtime.auto = { running: true, stop: false }; updateTaskInfo();
+      if (runtime.auto.running) break;
+      runtime.auto = { kind: 'layers', running: true, stop: false }; updateTaskInfo();
       let failed = 0;
       try {
         await runWithLimit(keys, concurrency(), async k => {
-          try { await generateLayers(k, { silent: true }); } catch (error) { failed++; handleGenerationError(error); }
+          try { await generateLayers(k, plan); } catch (error) { failed++; handleGenerationError(error); }
         });
       } finally { runtime.auto = { running: false, stop: false }; updateTaskInfo(); }
       toast(failed ? `完成，${failed} 个图块失败` : '分层已全部生成', failed ? 'error' : 'success'); break;
@@ -1761,7 +1797,6 @@ window.addEventListener('resize', () => { if (state.source) applyTransform(); })
 
 $('sourceInput').addEventListener('change', event => { const file = event.target.files[0]; event.target.value = ''; importSource(file); });
 $('projectInput').addEventListener('change', event => { const file = event.target.files[0]; event.target.value = ''; loadProject(file); });
-$('appendInput').addEventListener('change', event => { const file = event.target.files[0]; event.target.value = ''; appendProject(file); });
 $('tileInput').addEventListener('change', event => { const file = event.target.files[0]; event.target.value = ''; if (pendingUpload) uploadTileImage(pendingUpload.key, file, pendingUpload.layer); });
 viewportEl.addEventListener('dragover', event => event.preventDefault());
 viewportEl.addEventListener('drop', event => {

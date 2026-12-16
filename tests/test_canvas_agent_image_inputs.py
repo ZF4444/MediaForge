@@ -145,7 +145,7 @@ def test_registry_exposes_image_input_contract(monkeypatch):
         def connections(self):
             return [target.connection]
 
-        def models(self):
+        def models(self, *, include_disabled=False):
             return [target.model]
 
         def executable_resources(self):

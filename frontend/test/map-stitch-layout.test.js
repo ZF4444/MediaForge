@@ -4,10 +4,31 @@ import { describe, expect, it } from 'vitest';
 import {
   LAYOUT_COLORS, LAYOUT_MODES, MAX_ELEMENTS, drawLayout, elementRect, isUsableStroke, layoutPrompt, layoutSize, meaningOf, shapePath, strokePixels,
 } from '../src/map-stitch/layout-model.js';
-import { ASPECT_RATIOS, DEFAULT_RATIO, PERSPECTIVES, STANDARD_RATIOS, aspectOf, basePrompt, runSettingsFor } from '../src/map-stitch/generation.js';
+import { ASPECT_RATIOS, DEFAULT_RATIO, MAP_IMAGE_FORMATS, PERSPECTIVES, STANDARD_RATIOS, aspectOf, basePrompt, mapImageFormat, runSettingsFor } from '../src/map-stitch/generation.js';
 
 const src = file => readFileSync(resolve(process.cwd(), 'src', file), 'utf8');
 const img = (w, h) => ({ naturalWidth: w, naturalHeight: h, src: 'blob:x' });
+
+describe('Banana3 preset dimensions', () => {
+  it.each([
+    ['16:9', 5440, 3060, 10880, 6120],
+    ['1:1', 4096, 4096, 8192, 8192],
+    ['9:16', 3060, 5440, 6120, 10880],
+    ['4:3', 4672, 3504, 9344, 7008],
+    ['3:4', 3504, 4672, 7008, 9344],
+  ])('matches both pixel dimensions for %s', (ratio, w4, h4, w8, h8) => {
+    for (const [resolution, width, height] of [['4k', w4, h4], ['8k', w8, h8]]) {
+      expect(MAP_IMAGE_FORMATS[resolution][ratio]).toEqual([width, height]);
+      expect(mapImageFormat(width, height)).toEqual({ ratio, resolution, width, height });
+      expect(mapImageFormat(width - 1, height)).toBeNull();
+    }
+  });
+
+  it('rejects common UHD formats with the same aspect ratio', () => {
+    expect(mapImageFormat(3840, 2160)).toBeNull();
+    expect(mapImageFormat(7680, 4320)).toBeNull();
+  });
+});
 
 describe('custom generate prompt', () => {
   it('is the description followed by the perspective, as on the original page', () => {
@@ -38,6 +59,7 @@ describe('map frames', () => {
     for (const { value } of ASPECT_RATIOS) expect(runSettingsFor(value)).toEqual({ resolution: '4k', ratio: value });
     expect(runSettingsFor('7:5')).toEqual({ resolution: '4k', ratio: DEFAULT_RATIO });
     expect(runSettingsFor(undefined).ratio).toBe('16:9');
+    expect(runSettingsFor('3:4', '8k')).toEqual({ resolution: '8k', ratio: '3:4' });
     // Every offered ratio is one the models accept (all image models list these).
     for (const { value } of ASPECT_RATIOS) expect(STANDARD_RATIOS.has(value)).toBe(true);
     expect(aspectOf('nope').value).toBe('16:9');
@@ -182,9 +204,9 @@ describe('page wiring for the custom generate dialog', () => {
   });
 
   it('has the fields of the original dialog', () => {
-    for (const marker of ['自定义生成', '选择视角和画幅，填写想要的地图内容与画风，也可规划布局。', '地图视角', '画幅 · 4K', '地图描述（必填）', 'maxlength="6000"', 'rows="5"',
+    for (const marker of ['自定义生成', '选择视角、画幅和分辨率，填写地图描述，也可规划布局。', '地图视角', 'id="resolutionSeg"', '地图描述（必填）', 'maxlength="6000"', 'rows="5"',
       '描述地图内容、画风、配色和细节要求', '道路与场景布局（选填）', '规划地图布局', '可手绘道路、河流和建筑区域，也可上传图片摆放。',
-      '使用当前 API 设置生成 1 张 4K 地图，按所选服务规则消耗额度。', '使用这张地图', '重新选择', 'class="ms-dialog-close"']) {
+      '按所选模型计费。8K 需在该模型的参数设置中启用。', '使用这张地图', '重新选择', 'class="ms-dialog-close"']) {
       expect(html).toContain(marker);
     }
   });
@@ -214,10 +236,11 @@ describe('page wiring for the custom generate dialog', () => {
     expect(main).toContain('await uploadReference(await layoutReference(), \'layout.png\')');
   });
 
-  it('sizes tile and layer requests by the tile itself, not by the first map\'s frame', () => {
-    expect(main).toMatch(/const tileRatio = tile => nearestRatio\(tile\.w \* state\.source\.width, tile\.h \* state\.source\.height\)/);
-    expect(main).toContain('ratio: tileRatio(tile)');
-    expect(main).toMatch(/ratio: nearestRatio\(base\.width, base\.height\)/);
+  it('inherits the main map format for tile and layer requests', () => {
+    expect(main.match(/ratio: format.ratio, resolution: format.resolution/g)).toHaveLength(2);
+    expect(main).not.toContain('nearestRatio');
+    expect(main).toContain('decodeChecked(blob, `tile_${safeName(key)}.png`, format)');
+    expect(main).toContain('model: currentModel(), prompt, references, ratio, resolution, signal: controller.signal');
   });
 
   it('keeps the layout editor the same size whichever drawing mode is active', () => {

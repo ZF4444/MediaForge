@@ -4,7 +4,7 @@ import { upload } from './upload-quota.js';
 // Read-only projection that already contains only enabled connections and models, and does not
 // require the API settings page permission. The editing endpoint (/api/ai/configuration) also
 // returns disabled entries, which must not be offered in a model picker.
-export const getAiResources = () => apiJson('/api/ai/resources');
+export const getAiResources = surface => apiJson(`/api/ai/resources?surface=${encodeURIComponent(surface)}`);
 
 export function uploadPoseFile(file, endpoint) {
   const body = new FormData();
@@ -26,6 +26,6 @@ export async function uploadReferenceImage(blob, filename, { purpose = '' } = {}
   return { url: item.url, name: item.name || filename || 'reference.png', role: '', file_id: item.file_id || '' };
 }
 
-export const transferPose = payload => apiJson('/api/online-image', {
+export const transferPose = payload => apiJson('/api/pose-studio/transfer', {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
 });

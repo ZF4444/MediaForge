@@ -153,9 +153,7 @@ import '../pages/pose-studio/page.css';
         }
         async function initModels(){
             try {
-                // /api/ai/resources only returns enabled connections and models (like the canvas), so a
-                // disabled model can never be picked. It has no per-item "enabled" flag to filter on.
-                const cfg = await getAiResources();
+                const cfg = await getAiResources('pose_studio');
                 const imageModels = (cfg.models || []).filter(m => m.kind === 'image');
                 aiConnections = (cfg.connections || []).map(c => ({...c, id:c.id, connection_id:c.id,
                     image_models:uniqueModels(imageModels.filter(m => m.connection_id === c.id).map(m => m.upstream_model))}));

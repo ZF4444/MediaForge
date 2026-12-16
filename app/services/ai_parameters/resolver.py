@@ -501,7 +501,9 @@ def capability_parameters(
             elif target.resource.kind == "comfyui_workflow":
                 selected["comfy_workflows"] = [{**target.resource.settings, "name": target.resource.name}]
         else:
-            target = repo.resolve_model(model_id=model_id, connection_id=connection_id, model=model)
+            target = repo.resolve_model(
+                model_id=model_id, connection_id=connection_id, model=model, include_disabled=True
+            )
             provider_id, connection_id, model = target.connection.id, target.connection.id, target.model.upstream_model
             model_schema = deepcopy(dict(target.model.settings).get("parameter_schema") or {})
             selected = {

@@ -3,7 +3,6 @@ import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   DEFAULT_LAYER_PROMPTS, DERIVED_LAYERS, LAYERS, LAYER_LABELS, PRESET_LAYERS, layerGenerationPlan, layerGenerationPrompt, layeringPlan, loadPromptSettings, savePromptSettings,
-  stackLayerPrompt,
 } from '../src/map-stitch/layers.js';
 
 const src = file => readFileSync(resolve(process.cwd(), 'src', file), 'utf8');
@@ -38,17 +37,21 @@ describe('map layers', () => {
     const prompt = layerGenerationPrompt(plan);
     expect(prompt.split('\n')[0]).toBe('地图分层。以参考地图为基础，按下面顺序分别返回 3 张独立图片，每张只包含指定图层。');
     expect(prompt).toContain('3. 其他层2：旗帜');
-    const body = fn('generateLayers');
-    expect(body.match(/trackedGenerate\(/g)).toHaveLength(1);
+    const body = fn('requestLayerImages');
+    expect(body.match(/generateImage\(/g)).toHaveLength(1);
     expect(body).toContain('if (count !== plan.length) throw');
-    expect(body).toContain('plan.forEach((item, index) => setLayerImage(item.layer, key, entries[index]))');
+    expect(fn('generateLayers')).toContain('plan.forEach((item, index) => setLayerImage(item.layer, key, entries[index]))');
+    expect(fn('runLayering').match(/requestLayerImages\(/g)).toHaveLength(1);
     expect(main).not.toMatch(/function generateLayer\(|tile-generate-layer'/);
   });
 
   it('show upload, download, generate and unload for the current layer on a tile', () => {
     const body = fn('layerButtons');
-    for (const action of ['tile-upload', 'tile-layer-download', 'tile-generate-layers', 'tile-layer-remove']) expect(body).toContain(`'${action}'`);
-    expect(body).toContain("'分层生成'");
+    for (const action of ['tile-upload', 'tile-layer-download', 'tile-layering', 'tile-layer-remove']) expect(body).toContain(`'${action}'`);
+    expect(body).toContain("'分层生产'");
+    expect(fn('actionsHtml')).toContain("'tile-layering', '分层生产'");
+    expect(main).not.toContain("'tile-generate-layers'");
+    expect(html).toContain('<span>分层生成</span>');
     expect(main).toMatch(/case 'tile-upload': pendingUpload = \{ key, layer: state\.activeLayer \}/);
   });
 
@@ -97,23 +100,25 @@ describe('prompt settings', () => {
 });
 
 describe('custom layering', () => {
-  it('plans one request per filled layer for the default method', () => {
+  it('includes only required layers and optional layers with prompts', () => {
     const plan = layeringPlan('default', { ...DEFAULT_LAYER_PROMPTS, other2: '旗帜' });
-    expect(plan.map(item => item.suggested)).toEqual(['surface', 'object', 'other2']);
+    expect(plan.map(item => item.layer)).toEqual(['surface', 'object', 'other2']);
     expect(plan[2].prompt).toBe('旗帜');
   });
 
-  it('plans four requests for a preset, bottom layer first, each asking for one layer', () => {
+  it('requests all preset layers together in bottom-to-top order', () => {
     const plan = layeringPlan('outdoor', DEFAULT_LAYER_PROMPTS);
     expect(plan).toHaveLength(4);
-    expect(plan.map(item => item.suggested)).toEqual(DERIVED_LAYERS);
+    expect(plan.map(item => item.layer)).toEqual(DERIVED_LAYERS);
     expect(plan[0].label).toBe(PRESET_LAYERS.outdoor[0]);
-    expect(plan[3].prompt).toContain('本次只返回第 4 层「前景与遮挡物');
-    expect(stackLayerPrompt(PRESET_LAYERS.indoor, 0)).toContain('补齐被上层物件遮住的连续纹理');
+    expect(layerGenerationPrompt(plan)).toContain('4. 前景与遮挡物');
+    expect(layerGenerationPrompt(plan)).toContain('分别返回 4 张独立图片');
   });
 
-  it('needs all four custom rows', () => {
-    expect(layeringPlan('custom', DEFAULT_LAYER_PROMPTS, ['a', 'b', '', 'd'])).toEqual([]);
+  it('requires the first two custom rows and preserves the destination of optional rows', () => {
+    expect(layeringPlan('custom', DEFAULT_LAYER_PROMPTS, ['a', '', '', 'd'])).toEqual([]);
+    expect(layeringPlan('custom', DEFAULT_LAYER_PROMPTS, ['a', 'b', '  ', 'd']).map(item => item.layer))
+      .toEqual(['surface', 'object', 'other2']);
     expect(layeringPlan('custom', DEFAULT_LAYER_PROMPTS, ['a', 'b', 'c', 'd'])).toHaveLength(4);
   });
 

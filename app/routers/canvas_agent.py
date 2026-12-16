@@ -1104,7 +1104,7 @@ async def _authorize_agent_chat(user_id: str, payload: dict, run: dict) -> None:
             DatabaseAIRepository().resolve_model,
             model_id=payload.get("model_id") or metadata.get("model_id", ""),
             connection_id=payload.get("connection_id") or metadata.get("model_connection_id", ""),
-            model=payload.get("model", ""), kind="chat",
+            model=payload.get("model", ""), kind="chat", surface="canvas",
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail="Agent 聊天模型不存在或已禁用") from exc
@@ -1158,7 +1158,7 @@ async def _authorize_agent_plan(user_id: str, run: dict, plan_row: dict, overrid
             try:
                 target = await asyncio.to_thread(
                     DatabaseAIRepository().resolve_model, model_id=model_id, connection_id=connection_id,
-                    model=key[2], kind=kind,
+                    model=key[2], kind=kind, surface="canvas",
                 )
             except LookupError as exc:
                 raise HTTPException(status_code=404, detail="生图节点的模型不存在或已禁用") from exc
@@ -1309,6 +1309,7 @@ async def retry_agent_task(run_id: str, task_id: str, request: Request, x_user_i
                 connection_id=task.get("connection_id") or snapshot.get("connection_id", ""),
                 model=retry_model,
                 kind="video" if task["type"] == "online-video" else "image",
+                surface="canvas",
             )
         except LookupError as exc:
             raise HTTPException(status_code=404, detail="任务模型不存在或已禁用") from exc

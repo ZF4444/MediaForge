@@ -7,6 +7,7 @@ from typing import Any
 
 from app.ai.database_repository import DatabaseAIRepository
 from app.ai.domain import ResolvedTarget
+from app.ai.model_surfaces import model_enabled_for_surface
 from app.services.business_metadata import list_comfy_workflows
 from app.services.canvas_agent.image_inputs import image_input_contract
 
@@ -91,9 +92,9 @@ def from_repository(repository: DatabaseAIRepository | None = None) -> Capabilit
     repository = repository or DatabaseAIRepository()
     connections = {item.id: item for item in repository.connections()}
     registry = CapabilityRegistry()
-    for model in repository.models():
+    for model in repository.models(include_disabled=True):
         connection = connections.get(model.connection_id)
-        if connection is None:
+        if connection is None or not model_enabled_for_surface(model, "canvas"):
             continue
         # chat 模型不注册为能力，返回 None 后跳过
         capability_name = {"image": "image.text_to_image", "video": "video.text_to_video"}.get(model.kind)
@@ -103,7 +104,7 @@ def from_repository(repository: DatabaseAIRepository | None = None) -> Capabilit
                     capability_name,
                     "",
                     {"image": "medium", "video": "high"}[model.kind],
-                    model.enabled and connection.enabled,
+                    connection.enabled,
                     connection.id,
                     model.id,
                     "",

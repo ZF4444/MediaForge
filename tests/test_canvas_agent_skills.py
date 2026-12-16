@@ -58,7 +58,7 @@ def test_capability_parameters_display_lookup_runs_off_event_loop(monkeypatch):
             assert threading.get_ident() != event_loop_thread
             return [Connection("conn-banana", "openai", "Banana", "https://example.test/v1", True)]
 
-        def models(self):
+        def models(self, *, include_disabled=False):
             assert threading.get_ident() != event_loop_thread
             return [ModelResource("banana2", "conn-banana", "banan2", "image", "openai", alias="Banan 2")]
 

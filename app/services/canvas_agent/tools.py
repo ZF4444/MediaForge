@@ -51,14 +51,17 @@ def build_canvas_tools(
         options as ``{value,label}`` pairs alongside a canonical default.
         """
         from app.ai.database_repository import DatabaseAIRepository
+        from app.ai.model_surfaces import model_enabled_for_surface
 
         repository = DatabaseAIRepository()
         connection = next((item for item in repository.connections() if item.id == connection_id), None)
         selected = next(
             (
                 item
-                for item in repository.models()
-                if item.connection_id == connection_id and item.upstream_model == model
+                for item in repository.models(include_disabled=True)
+                if item.connection_id == connection_id
+                and item.upstream_model == model
+                and model_enabled_for_surface(item, "canvas")
             ),
             None,
         )

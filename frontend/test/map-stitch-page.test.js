@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   CENTER_KEY, CENTER_TILE, applyFeatherToPixels, boundsOf, expansionTilesFrom, featherAlpha, isOutwardExpansionTile, keyOf, nearestRatio,
-  labelForTile, normalizeFeather, splitSegments, templateLayers, tileKey, toneForTile,
+  labelForTile, normalizeFeather, rankExpansionTiles, splitSegments, templateLayers, tileKey, toneForTile,
 } from '../src/map-stitch/geometry.js';
 import { bytesToText, createZip, crc32, readZip } from '../src/map-stitch/zip.js';
 
@@ -31,10 +31,11 @@ describe('map stitch page wiring', () => {
 
   it('submits through the shared canvas image task queue at 4K with the ratio of the chosen frame', () => {
     const generation = src('map-stitch/generation.js');
-    expect(generation).toContain("'/api/canvas-image-tasks'");
+    expect(generation).toContain("'/api/map-stitch/image-tasks'");
+    expect(generation).toContain("getAiResources('map_stitch')");
     expect(generation).toContain('/api/canvas-image-tasks/${encodeURIComponent(taskId)}');
-    expect(generation).toContain("FIXED_RESOLUTION = '4k'");
-    expect(generation).toContain('run_settings: runSettingsFor(ratio)');
+    expect(generation).toContain("DEFAULT_RESOLUTION = '4k'");
+    expect(generation).toContain('run_settings: runSettingsFor(ratio, resolution)');
     // The page never talks to a provider directly or holds an API key.
     expect(generation).not.toMatch(/api[_-]?key|\/api\/online-image|chat\/completions/i);
   });
@@ -114,6 +115,61 @@ describe('map stitch geometry', () => {
   });
 });
 
+describe('automatic expansion', () => {
+  it('dispatches the four sides before the four corners and outer arms', () => {
+    const tiles = { [CENTER_KEY]: CENTER_TILE };
+    const finished = new Set([CENTER_KEY]);
+    const expand = key => {
+      for (const tile of expansionTilesFrom(tiles[key], 4, 0.15, 0.15)) {
+        if (isOutwardExpansionTile(tiles[key], tile)) tiles[keyOf(tile)] ||= tile;
+      }
+    };
+    const rank = () => rankExpansionTiles(tiles, key => finished.has(key), () => true);
+    expand(CENTER_KEY);
+    const first = rank();
+    expect(first).toEqual(['0,-0.85', '-0.85,0', '0.85,0', '0,0.85']);
+    // Finishing in reverse order must not change selection for the next round.
+    for (const key of [...first].reverse()) {
+      finished.add(key);
+      expand(key);
+    }
+    expect(rank().slice(0, 4)).toEqual(['-0.85,-0.85', '0.85,-0.85', '-0.85,0.85', '0.85,0.85']);
+  });
+
+  it('finishes every active tile after stop without starting another round', async () => {
+    const runtime = { auto: { running: false } };
+    const state = { source: {}, tileImages: {} };
+    const gates = new Map();
+    const shown = [];
+    const element = { style: {}, classList: { add() {}, remove() {} } };
+    const source = src('map-stitch/main.js');
+    const body = source.slice(source.indexOf('async function autoExpand()'), source.indexOf('function stopGeneration()'));
+    const { autoExpand, stopAutoExpand } = Function('deps', `
+      const { state, runtime, gates, shown, element, CENTER_KEY } = deps;
+      const readCount = () => 8, concurrency = () => 4, $ = () => element;
+      const expandFrom = () => 0, allTiles = () => ({}), hasOverall = () => false, isBusy = () => false;
+      const rankExpansionTiles = (tiles, hasImage, canGenerate) => Array.from({ length: 8 }, (_, i) => i).filter(canGenerate);
+      const updateTaskInfo = () => {}, render = () => {}, toast = () => {};
+      const generateTile = async key => {
+        await new Promise(resolve => gates.set(key, resolve));
+        shown.push(key);
+        return true;
+      };
+      ${body}
+      return { autoExpand, stopAutoExpand };
+    `)({ state, runtime, gates, shown, element, CENTER_KEY });
+    const run = autoExpand();
+    expect([...gates.keys()]).toEqual([0, 1, 2, 3]);
+    stopAutoExpand();
+    expect(runtime.auto).toMatchObject({ running: true, stop: true });
+    for (const resolve of gates.values()) resolve();
+    await run;
+    expect(shown).toEqual([0, 1, 2, 3]);
+    expect([...gates.keys()]).toEqual([0, 1, 2, 3]);
+    expect(runtime.auto.running).toBe(false);
+  });
+});
+
 describe('map stitch zip', () => {
   it('matches the standard CRC-32 check value', () => {
     expect(crc32(new TextEncoder().encode('123456789'))).toBe(0xcbf43926);
@@ -151,7 +207,7 @@ describe('map stitch layout follows the reference page', () => {
     for (const id of ['hOverlap', 'vOverlap', 'importLabel']) expect(top).toContain(id);
     for (const action of ['fit', 'export-png', 'export-layers', 'export-psd']) expect(top).toContain(`data-ms-action="${action}"`);
     const side = html.slice(html.indexOf('class="ms-float-actions"'), html.indexOf('class="ms-left-tools"'));
-    for (const action of ['auto-expand', 'pick-project', 'pick-append', 'open-cache', 'save-project', 'toggle-cards']) {
+    for (const action of ['auto-expand', 'pick-project', 'open-cache', 'save-project']) {
       expect(side).toContain(`data-ms-action="${action}"`);
     }
     for (const id of ['layerTabs', 'modelSelect', 'perspectiveSelect', 'batchSelect']) expect(side).toContain(`id="${id}"`);
@@ -172,6 +228,14 @@ describe('map stitch layout follows the reference page', () => {
   it('has no manual generate entry or dialog', () => {
     expect(html).not.toMatch(/手动生成|manualDialog|open-manual/);
     expect(main).not.toMatch(/manualDialog|runManualGenerate|open-manual|state\.extraPrompt|state\.basePrompt/);
+  });
+
+  it('has no 附加导入 and no right-hand 隐藏卡片 button; the eye button still hides the cards', () => {
+    const side = html.slice(html.indexOf('class="ms-float-actions"'), html.indexOf('class="ms-left-tools"'));
+    expect(side).not.toMatch(/pick-append|toggle-cards|附加导入|隐藏卡片/);
+    expect(html).not.toContain('appendInput');
+    expect(main).not.toMatch(/appendProject|pick-append|cardsBtn|cardsLabel/);
+    expect(html).toMatch(/id="eyeBtn"[^>]*data-ms-action="toggle-cards"/);
   });
 
   it('has no pan mode, and the eye button hides every tile card as on the original page', () => {
@@ -232,6 +296,11 @@ describe('map stitch layout follows the reference page', () => {
     expect(main).toContain("overlay = selected ? actionsHtml(key) : labelHtml(key, tile);");
     expect(main).toContain("${center ? '主图' : escapeHtml(labelForTile(tile))}");
     expect(main).toContain("const rows = state.activeLayer === 'overall' && center ? centerRows");
+    const centerRows = main.split('const centerRows = [')[1].split('];')[0];
+    expect(centerRows).toContain("btn('pick-source', '上传'");
+    expect(centerRows).toContain("btn('download-source', '下载'");
+    expect(centerRows).toContain("btn('open-generate', 'AI生成'");
+    expect(main).toContain('downloadBlob(source.blob, source.name)');
     expect(main).toContain("done && !center && state.activeLayer === 'overall' ? featherControls(key)");
   });
 

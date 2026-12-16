@@ -1,7 +1,3 @@
-// Map layers, their generation prompts and the custom-layering presets, following the original
-// page's current version (map-stitch2 ff4db17e2075c95f). Every derived layer is generated on its
-// own from the tile's overall image: generating one layer never starts another.
-
 export const LAYERS = ['overall', 'surface', 'object', 'other1', 'other2'];
 /** Derived layers: everything except the overall image. Also the bottom-to-top overlay order. */
 export const DERIVED_LAYERS = ['surface', 'object', 'other1', 'other2'];
@@ -32,7 +28,7 @@ export function layerGenerationPlan(layerPrompts) {
 export function layerGenerationPrompt(plan) {
   return [
     `地图分层。以参考地图为基础，按下面顺序分别返回 ${plan.length} 张独立图片，每张只包含指定图层。`,
-    ...plan.map((item, index) => `${index + 1}. ${item.label}：${item.prompt}`),
+    ...plan.map((item, index) => `${index + 1}. ${item.label === item.prompt ? item.label : `${item.label}：${item.prompt}`}`),
     '每张使用与原图相同的整幅画布，保持视角、比例、画风和像素坐标，使图层可以与原图对齐。补齐地面层被物件遮挡的连续纹理，地面层上方各层的空白区域用透明背景。每个物件只出现在对应层级，分别返回图片，不要拼图或添加文字和边框。',
   ].join('\n');
 }
@@ -52,39 +48,17 @@ export const PRESET_HINTS = {
   default: '使用设置里的分层生成提示词，未填写提示词的其他层会跳过。',
   indoor: '按从底层到顶层的顺序分层。',
   outdoor: '按从底层到顶层的顺序分层。',
-  custom: '从底层到顶层填写四行，每行一个图层。',
+  custom: '从底层到顶层填写提示词，前两层必填，后两层可留空。',
 };
 export const CUSTOM_LAYER_COUNT = 4;
 
-/**
- * One request per layer, so each prompt asks for exactly one layer of the stack. The wording follows
- * the original page's layering prompt (Xg), narrowed to the i-th layer.
- */
-export function stackLayerPrompt(layers, index) {
-  const total = layers.length;
-  return [
-    `地图分层。参考地图从底层到顶层共分为 ${total} 个图层：`,
-    ...layers.map((text, i) => `${i + 1}. ${text}`),
-    `本次只返回第 ${index + 1} 层「${layers[index]}」，画面中只包含这一层的内容。`,
-    '使用与原图相同的整幅画布，保持原有视角、比例、画风及像素坐标，叠放后能对齐原图。' +
-      (index === 0 ? '补齐被上层物件遮住的连续纹理。' : '不属于这一层的部分使用透明背景。') +
-      '不要添加图层文字或边框。',
-  ].join('\n');
-}
-
-/**
- * The requests a layering run makes, in bottom-to-top order: [{ label, prompt, suggested }].
- * `suggested` is the layer the result is written to unless the user picks another one.
- */
+/** Plan independently returned images in bottom-to-top order. */
 export function layeringPlan(preset, layerPrompts, customRows = []) {
-  if (preset === 'default') {
-    return DERIVED_LAYERS
-      .filter(layer => String(layerPrompts[layer] || '').trim())
-      .map(layer => ({ label: LAYER_LABELS[layer], prompt: String(layerPrompts[layer]).trim(), suggested: layer }));
-  }
+  if (preset === 'default') return layerGenerationPlan(layerPrompts);
   const rows = preset === 'custom' ? customRows.map(row => String(row || '').trim()) : PRESET_LAYERS[preset] || [];
-  if (rows.length !== CUSTOM_LAYER_COUNT || rows.some(row => !row)) return [];
-  return rows.map((label, index) => ({ label, prompt: stackLayerPrompt(rows, index), suggested: DERIVED_LAYERS[index] }));
+  if (!rows[0] || !rows[1]) return [];
+  return DERIVED_LAYERS.map((layer, index) => ({ layer, label: rows[index], prompt: rows[index] }))
+    .filter(item => item.prompt);
 }
 
 // ------------------------------------------------------------------ prompt settings (localStorage)

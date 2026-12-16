@@ -1,14 +1,11 @@
 // AI generation for the map stitch page. Everything goes through the shared canvas image task
-// queue (POST /api/canvas-image-tasks, then poll GET /api/canvas-image-tasks/{id}), so model
+// queue (POST /api/map-stitch/image-tasks, then poll GET /api/canvas-image-tasks/{id}), so model
 // permission, budget checks and worker scheduling are the same as in the canvas.
 
 import { apiJson } from '../services/http.js';
 import { getAiResources, uploadReferenceImage } from '../services/pose-studio.js';
 import { heldKeys, pending, refEntry, resultEntry } from './cleanup.js';
 
-// Resolution is fixed at 4K. The ratio follows the chosen map frame; every ratio below is inside the
-// options of all image models (checked against /api/canvas/capability-parameters), so the backend
-// accepts it.
 /** Map frames offered in the custom generate dialog, with the pixel size used for the layout canvas. */
 export const ASPECT_RATIOS = [
   { value: '16:9', label: '横向 16:9', width: 1600, height: 900 },
@@ -20,10 +17,28 @@ export const ASPECT_RATIOS = [
 export const STANDARD_RATIOS = new Set(['1:1', '2:3', '3:2', '3:4', '4:3', '9:16', '16:9', '21:9']);
 export const aspectOf = ratio => ASPECT_RATIOS.find(item => item.value === ratio) || ASPECT_RATIOS[0];
 
-export const FIXED_RESOLUTION = '4k';
+export const DEFAULT_RESOLUTION = '4k';
 export const DEFAULT_RATIO = '16:9';
 /** run_settings for a task. A ratio outside the standard set falls back to 16:9 instead of being rejected. */
-export const runSettingsFor = ratio => ({ resolution: FIXED_RESOLUTION, ratio: STANDARD_RATIOS.has(ratio) ? ratio : DEFAULT_RATIO });
+export const runSettingsFor = (ratio, resolution = DEFAULT_RESOLUTION) => ({
+  resolution,
+  ratio: STANDARD_RATIOS.has(ratio) ? ratio : DEFAULT_RATIO,
+});
+
+// Exact output presets for gemini-nano-banana-3 (Google Cloud's image generation guide).
+export const MAP_IMAGE_FORMATS = {
+  '4k': { '16:9': [5440, 3060], '1:1': [4096, 4096], '9:16': [3060, 5440], '4:3': [4672, 3504], '3:4': [3504, 4672] },
+  '8k': { '16:9': [10880, 6120], '1:1': [8192, 8192], '9:16': [6120, 10880], '4:3': [9344, 7008], '3:4': [7008, 9344] },
+};
+
+export function mapImageFormat(width, height) {
+  for (const [resolution, ratios] of Object.entries(MAP_IMAGE_FORMATS)) {
+    for (const [ratio, [w, h]] of Object.entries(ratios)) {
+      if (width === w && height === h) return { ratio, resolution, width, height };
+    }
+  }
+  return null;
+}
 
 const POLL_INTERVAL_MS = 2000;
 const POLL_LIMIT = 900; // 30 minutes at 2s
@@ -52,7 +67,7 @@ export const MAX_ART_STYLE_LENGTH = 1200;
 export const STYLE_REFERENCE_PROMPT = 'Style reference: up to three additional reference images are provided after the map-stitch template. Use those additional images only for art style, color palette, theme, lighting, material language, and overall mood. Keep the first image as the structural template and preserve the requested tile canvas.';
 
 /**
- * Prompt for one tile from the "本次 API 生成提示词" dialog, in the original page's order:
+ * Prompt for one tile from the "AI生成" dialog, in the original page's order:
  * base, this time's request, art style, layout, then the style reference note.
  */
 export function tilePrompt({ base, extra = '', artStyle = '', layoutText = '', styleCount = 0 }) {
@@ -79,7 +94,7 @@ export function basePrompt({ perspective, details, layoutText = '' }) {
 
 /** Enabled image models, grouped by connection. RunningHub apps use a different task path and are skipped. */
 export async function loadImageModels() {
-  const data = await getAiResources();
+  const data = await getAiResources('map_stitch');
   const connections = new Map((data.connections || []).map(item => [item.id, item]));
   return (data.models || [])
     .filter(model => model.kind === 'image')
@@ -148,16 +163,16 @@ async function pollTask(taskId, signal, onStatus) {
  * `signal` only stops waiting: the queue has no user-facing cancel, so a submitted task still runs
  * on the server and is billed.
  */
-export async function generateImage({ model, prompt, references = [], ratio = DEFAULT_RATIO, signal, onStatus }) {
+export async function generateImage({ model, prompt, references = [], ratio = DEFAULT_RATIO, resolution = DEFAULT_RESOLUTION, signal, onStatus }) {
   try {
-    return await submitAndWait({ model, prompt, references, ratio, signal, onStatus });
+    return await submitAndWait({ model, prompt, references, ratio, resolution, signal, onStatus });
   } finally {
     // Reaches here after success, failure and abort alike.
     releaseReferences(references);
   }
 }
 
-async function submitAndWait({ model, prompt, references, ratio, signal, onStatus }) {
+async function submitAndWait({ model, prompt, references, ratio, resolution, signal, onStatus }) {
   if (!model?.id) throw new Error('请先选择图片模型');
   if (signal?.aborted) throw new GenerationAborted();
   const body = {
@@ -165,10 +180,10 @@ async function submitAndWait({ model, prompt, references, ratio, signal, onStatu
     connection_id: model.connectionId,
     model_id: model.id,
     resource_id: '',
-    run_settings: runSettingsFor(ratio),
+    run_settings: runSettingsFor(ratio, resolution),
     reference_images: references,
   };
-  const submitted = await apiJson('/api/canvas-image-tasks', {
+  const submitted = await apiJson('/api/map-stitch/image-tasks', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal,
   });
   const taskId = submitted?.task_id;

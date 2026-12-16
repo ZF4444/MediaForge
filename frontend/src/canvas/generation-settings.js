@@ -2066,7 +2066,7 @@ async function loadConfigOnce({invalidateParameterSchemas=false}={}){
         // Read the public, read-only resource projection instead of the protected
         // editing endpoint; management pages continue to use configuration.
         const apiJson = globalThis.__MediaForgeRuntimeServices?.apiJson;
-        stableCfg = apiJson ? await apiJson('/api/ai/resources', {credentials:'same-origin'}) : await fetch('/api/ai/resources', {credentials:'same-origin'}).then(async response => { if(!response.ok) throw new Error(`配置接口返回 ${response.status}`); return response.json(); });
+        stableCfg = apiJson ? await apiJson('/api/ai/resources?surface=canvas', {credentials:'same-origin'}) : await fetch('/api/ai/resources?surface=canvas', {credentials:'same-origin'}).then(async response => { if(!response.ok) throw new Error(`配置接口返回 ${response.status}`); return response.json(); });
     } catch(e) {
         const key = String(e?.message || e);
         console.error('[canvas] API settings request failed', e);

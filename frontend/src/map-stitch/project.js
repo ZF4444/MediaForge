@@ -207,6 +207,6 @@ function cleanSettings(manifest) {
     zoom: Math.max(0.05, Math.min(8, finite(manifest.zoom, 1))),
     hidePreviewBorders: Boolean(manifest.hidePreviewBorders),
     hiddenPreviewTiles: manifest.hiddenPreviewTiles && typeof manifest.hiddenPreviewTiles === 'object' ? manifest.hiddenPreviewTiles : {},
-    perspective: ['topdown', 'isometric', 'side'].includes(manifest.perspective) ? manifest.perspective : 'topdown',
+    perspective: ['topdown', 'isometric', 'side'].includes(manifest.perspective) ? manifest.perspective : null,
   };
 }

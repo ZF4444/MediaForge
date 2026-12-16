@@ -3894,7 +3894,7 @@ async def ai_models():
 
 
 @app.get("/api/ai/resources")
-async def ai_resources():
+async def ai_resources(surface: str = ""):
     """Expose the connection/resource projection for new clients.
 
     This endpoint deliberately excludes connection settings and secrets, so
@@ -3903,9 +3903,21 @@ async def ai_resources():
     """
     from app.ai.database_repository import DatabaseAIRepository
 
+    from app.ai.model_surfaces import MODEL_SURFACES, model_enabled_for_surface
+
+    if surface and surface not in MODEL_SURFACES:
+        raise HTTPException(status_code=400, detail="未知的模型使用入口")
     repository = DatabaseAIRepository()
 
     def read_resources():
+        connections = repository.connections()
+        models = repository.models(include_disabled=True) if surface else repository.models()
+        if surface:
+            connection_ids = {item.id for item in connections}
+            models = [
+                item for item in models
+                if item.connection_id in connection_ids and model_enabled_for_surface(item, surface)
+            ]
         return {
             "connections": [
                 {
@@ -3915,7 +3927,7 @@ async def ai_resources():
                     "base_url": item.base_url,
                     "primary": item.primary,
                 }
-                for item in repository.connections()
+                for item in connections
             ],
             "models": [
                 {
@@ -3927,7 +3939,7 @@ async def ai_resources():
                     "alias": item.alias,
                     "capabilities": sorted(item.capabilities),
                 }
-                for item in repository.models()
+                for item in models
             ],
             "resources": [
                 {
@@ -3973,7 +3985,10 @@ def _canonical_runninghub_settings(settings: Mapping[str, Any]) -> dict[str, Any
 
 
 def _ai_configuration_payload(repository):
+    from app.ai.model_surfaces import MODEL_SURFACES
+
     return {
+        "model_surfaces": [{"id": key, **value} for key, value in MODEL_SURFACES.items()],
         "connections": [
             {
                 "id": item.id,
@@ -4570,19 +4585,21 @@ async def fetch_models_from_upstream(base_url: str, api_key: str, protocol: str 
     }
 
 
-async def build_online_image_result(payload: OnlineImageRequest):
+async def build_online_image_result(payload: OnlineImageRequest, *, target=None, admitted: bool = False):
     from app.ai.database_repository import DatabaseAIRepository
 
-    try:
-        target = await asyncio.to_thread(
-            DatabaseAIRepository().resolve_model,
-            model_id=payload.model_id,
-            connection_id=payload.connection_id,
-            model=payload.model,
-            kind="image",
-        )
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail="图片模型资源不存在或已禁用") from exc
+    if target is None:
+        try:
+            target = await asyncio.to_thread(
+                DatabaseAIRepository().resolve_model,
+                model_id=payload.model_id,
+                connection_id=payload.connection_id,
+                model=payload.model,
+                kind="image",
+                include_disabled=admitted,
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail="图片模型资源不存在或已禁用") from exc
     model = target.model.upstream_model if target.model else payload.model
     refs = [ref.dict() for ref in payload.reference_images if ref.url]
     max_count = max(1, min(8, int(os.getenv("AI_ONLINE_IMAGE_MAX_COUNT", "4"))))
@@ -4862,6 +4879,17 @@ def normalize_canvas_video_request(payload: CanvasVideoRequest) -> CanvasVideoRe
 
 @app.post("/api/online-image")
 async def online_image(payload: OnlineImageRequest):
+    return await _submit_online_image(payload)
+
+
+@app.post("/api/pose-studio/transfer")
+async def pose_studio_transfer(payload: OnlineImageRequest):
+    if payload.resource_id:
+        raise HTTPException(status_code=400, detail="姿势迁移需要选择图片模型")
+    return await _submit_online_image(payload.model_copy(update={"source": ""}), surface="pose_studio")
+
+
+async def _submit_online_image(payload: OnlineImageRequest, *, surface: str = ""):
     if not (payload.model_id or payload.connection_id or payload.resource_id):
         raise HTTPException(status_code=400, detail="图片请求必须提供 connection_id、model_id 或 resource_id")
     if payload.model_id or payload.connection_id or payload.resource_id:
@@ -4880,6 +4908,7 @@ async def online_image(payload: OnlineImageRequest):
                     connection_id=payload.connection_id,
                     model=payload.model,
                     kind="image",
+                    surface=surface,
                 )
                 await asyncio.to_thread(require_target_access, target, current_user_id())
                 payload = payload.model_copy(
@@ -4889,6 +4918,8 @@ async def online_image(payload: OnlineImageRequest):
             raise HTTPException(status_code=404, detail="图片模型或连接不存在或已禁用") from exc
     payload = await asyncio.to_thread(normalize_canvas_image_request, payload)
     await assert_provider_budget_available(canonical_connection_view(target), current_user_id())
+    if surface:
+        return await build_online_image_result(payload, target=target)
     return await build_online_image_result(payload)
 
 
@@ -5027,7 +5058,7 @@ async def run_canvas_image_task(task_id: str, payload: OnlineImageRequest):
         return
     lease_heartbeat = asyncio.create_task(canvas_task_lease_heartbeat(task_id, lease_token))
     try:
-        result = await build_online_image_result(payload)
+        result = await build_online_image_result(payload, admitted=True)
         try:
             quota_warning = await run_storage_io(check_storage_quota, 1, category="output")
         except Exception:
@@ -5101,6 +5132,17 @@ async def run_canvas_image_task(task_id: str, payload: OnlineImageRequest):
 
 @app.post("/api/canvas-image-tasks")
 async def create_canvas_image_task(payload: OnlineImageRequest):
+    return await _submit_canvas_image_task(payload, surface="canvas")
+
+
+@app.post("/api/map-stitch/image-tasks")
+async def create_map_stitch_image_task(payload: OnlineImageRequest):
+    if payload.resource_id:
+        raise HTTPException(status_code=400, detail="地图扩展需要选择图片模型")
+    return await _submit_canvas_image_task(payload, surface="map_stitch")
+
+
+async def _submit_canvas_image_task(payload: OnlineImageRequest, *, surface: str):
     # Canvas task queue is the authoritative origin marker: tag every canvas
     # image generation so the worker's build_online_image_result skips history.
     payload = payload.model_copy(update={"source": CANVAS_REQUEST_SOURCE})
@@ -5134,6 +5176,7 @@ async def create_canvas_image_task(payload: OnlineImageRequest):
                 connection_id=stable_connection_id,
                 model=payload.model,
                 kind="image",
+                surface=surface,
             )
             await asyncio.to_thread(require_target_access, target, current_user_id())
         except LookupError as exc:
@@ -5910,6 +5953,7 @@ async def execute_canvas_task(task_id: str):
                 connection_id=str(task.get("connection_id") or request.get("connection_id") or ""),
                 model=str(task.get("model") or request.get("model") or ""),
                 kind="image",
+                include_disabled=True,
             )
             task_updates = {
                 "connection_id": resolved.connection.id,
@@ -5933,6 +5977,7 @@ async def execute_canvas_task(task_id: str):
                 connection_id=str(task.get("connection_id") or request.get("connection_id") or ""),
                 model=str(task.get("model") or request.get("model") or ""),
                 kind="video",
+                include_disabled=True,
             )
             task_updates = {
                 "connection_id": resolved.connection.id,
@@ -6591,6 +6636,7 @@ async def run_canvas_video_task(task_id: str, payload: CanvasVideoRequest):
                 connection_id=payload.connection_id,
                 model=payload.model,
                 kind="video",
+                include_disabled=True,
             )
         except LookupError as exc:
             raise ValueError("视频模型资源不存在或已禁用") from exc
@@ -6669,6 +6715,7 @@ async def canvas_video(payload: CanvasVideoRequest):
             connection_id=payload.connection_id,
             model=payload.model,
             kind="video",
+            surface="canvas",
         )
         await asyncio.to_thread(require_target_access, target, current_user_id())
     except LookupError as exc:
@@ -6946,6 +6993,7 @@ async def _canvas_llm_impl(payload: CanvasLLMRequest):
                 connection_id=payload.connection_id,
                 model="",
                 kind="chat",
+                surface="canvas",
             )
             await asyncio.to_thread(require_target_access, target, current_user_id())
             chat_target = target

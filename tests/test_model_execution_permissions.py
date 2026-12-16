@@ -25,15 +25,17 @@ def target():
     )
 
 
-def main_function(name, **namespace):
+def main_function(name, *dependencies, **namespace):
     tree = ast.parse(Path("main.py").read_text())
-    function = next(
-        node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name
-    )
-    function.decorator_list = []
+    functions = [
+        node for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in {name, *dependencies}
+    ]
+    for function in functions:
+        function.decorator_list = []
     namespace.update(asyncio=asyncio, HTTPException=HTTPException)
     module = ast.Module(
-        body=[ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0), function],
+        body=[ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0), *functions],
         type_ignores=[],
     )
     exec(compile(ast.fix_missing_locations(module), "main.py", "exec"), namespace)
@@ -56,6 +58,8 @@ def test_api_denies_before_queue_or_execution(monkeypatch, name, payload):
     submit = AsyncMock(side_effect=AssertionError("denied requests must not execute or queue"))
     endpoint = main_function(
         name,
+        "_submit_online_image",
+        "_submit_canvas_image_task",
         current_user_id=lambda: "user",
         require_target_access=require_model_access,
         CANVAS_REQUEST_SOURCE="canvas",

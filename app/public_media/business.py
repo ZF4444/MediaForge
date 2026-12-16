@@ -56,8 +56,9 @@ async def authorize(owner, file_id, task_id, provider_id):
                 model_id=str(task.get("model_id") or request.get("model_id") or ""),
                 connection_id=provider_id,
                 kind="video",
+                include_disabled=True,
             )
-            if not target.connection.enabled or not target.model.enabled or target.connection.id != provider_id:
+            if not target.connection.enabled or target.connection.id != provider_id:
                 raise Denied("模型不可用")
             for settings in (target.connection.settings, target.model.settings):
                 limit = settings.get("max_reference_video_bytes")

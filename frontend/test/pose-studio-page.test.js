@@ -64,10 +64,11 @@ describe('pose studio page modules', () => {
     // Code only: comments may legitimately mention the endpoints they replaced.
     const code = text => text.split('\n').filter(line => !line.trim().startsWith('//')).join('\n');
 
-    it('lists models from the enabled-only /api/ai/resources projection, not the editing configuration', () => {
-      expect(code(service())).toContain("apiJson('/api/ai/resources')");
+    it('lists and submits models through the pose studio endpoints', () => {
+      expect(code(service())).toContain("/api/ai/resources?surface=");
+      expect(code(service())).toContain("/api/pose-studio/transfer");
       expect(code(service())).not.toContain('/api/ai/configuration');
-      expect(entry()).toContain('getAiResources');
+      expect(entry()).toContain("getAiResources('pose_studio')");
       expect(entry()).not.toContain('getAiConfiguration');
     });
 

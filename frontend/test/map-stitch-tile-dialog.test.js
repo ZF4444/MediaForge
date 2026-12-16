@@ -61,14 +61,14 @@ describe('tile API generate prompt (original page Zc)', () => {
 describe('tile API generate dialog wiring', () => {
   it('opens the dialog instead of generating straight away', () => {
     expect(main).toMatch(/case 'tile-generate': openTileDialog\(key\); break;/);
-    expect(html).toContain('本次 API 生成提示词');
+    expect(html).toContain('AI生成');
     expect(html).toMatch(/id="tileBasePrompt"[^>]*readonly/);
     expect(html).toMatch(/id="tileArtInput"[^>]*maxlength="1200"/);
   });
 
   it('refuses to open for a tile that is generating and pre-fills the last request', () => {
     const body = fn('openTileDialog');
-    expect(body).toMatch(/if \(isBusy\(key\)\) \{ toast\('该块正在 API 生成中'/);
+    expect(body).toMatch(/if \(isBusy\(key\)\) \{ toast\('该图块正在生成图片'/);
     expect(body).toContain("$('tileExtraPrompt').value = readLastExtra()");
     expect(body).toContain('session: runtime.session');
   });
@@ -85,6 +85,10 @@ describe('tile API generate dialog wiring', () => {
     const body = fn('runTileDialog');
     expect(body).toContain('saveLastExtra(extra)');
     expect(body).toContain('await generateTile(key, { custom })');
+    expect(html).toMatch(/<span id="tileResolution" class="ms-readonly">/);
+    expect(fn('generateTile')).toContain('resolution: format.resolution');
+    expect(fn('syncTileDialog')).toContain("tileRunBtn').disabled = !format || !perspective");
+    expect(body).toContain('confirmExpansionPerspective(tileDialog.perspective)');
     expect(body).toContain("$('tileArtToggle').checked ?");
   });
 
@@ -96,11 +100,11 @@ describe('tile API generate dialog wiring', () => {
     expect(open).toContain('templateFrame(key');
   });
 
-  it('sends style references and the tile layout only for the dialog, keeping the tile ratio', () => {
+  it('sends style references and the tile layout only for the dialog, keeping the main map ratio', () => {
     const body = fn('generateTile');
     expect(body).toMatch(/if \(custom\) \{[\s\S]*styleReferenceBlob\(entry\)[\s\S]*tilePrompt\(/);
     expect(body).toContain("layoutPrompt(layout, Math.round(width), Math.round(height), 'expansion')");
-    expect(body).toContain('ratio: tileRatio(tile)');
+    expect(body).toContain('ratio: format.ratio');
     expect(body).toContain('releaseReferences(references)');
   });
 

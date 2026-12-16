@@ -121,6 +121,41 @@ export function templateLayers(target, targetKey, tiles, hasImage, stage) {
   return layers;
 }
 
+/**
+ * Prioritize blank tiles by the number of sides with usable image references.
+ * A corner overlap can supply reference pixels, but does not count as a side
+ * unless the two tiles also line up along that side.
+ */
+export function rankExpansionTiles(tiles, hasImage, canGenerate) {
+  const entries = Object.entries(tiles);
+  const finished = entries.filter(([key]) => hasImage(key)).map(([, tile]) => tile);
+  return entries.flatMap(([key, target]) => {
+    if (hasImage(key) || !canGenerate(key)) return [];
+    const right = target.x + target.w;
+    const bottom = target.y + target.h;
+    const sides = new Set();
+    let hasReference = false;
+    for (const tile of finished) {
+      const tileRight = tile.x + tile.w;
+      const tileBottom = tile.y + tile.h;
+      if (tile.x >= right || tileRight <= target.x || tile.y >= bottom || tileBottom <= target.y) continue;
+      hasReference = true;
+      const midX = tile.x + tile.w / 2;
+      const midY = tile.y + tile.h / 2;
+      const linesUpX = (midX > target.x && midX < right)
+        || (target.x + target.w / 2 > tile.x && target.x + target.w / 2 < tileRight);
+      const linesUpY = (midY > target.y && midY < bottom)
+        || (target.y + target.h / 2 > tile.y && target.y + target.h / 2 < tileBottom);
+      if (linesUpX && tile.y < target.y) sides.add('top');
+      if (linesUpX && tileBottom > bottom) sides.add('bottom');
+      if (linesUpY && tile.x < target.x) sides.add('left');
+      if (linesUpY && tileRight > right) sides.add('right');
+    }
+    return hasReference ? [{ key, target, sides: sides.size }] : [];
+  }).sort((a, b) => b.sides - a.sides || a.target.y - b.target.y || a.target.x - b.target.x)
+    .map(item => item.key);
+}
+
 export function normalizeFeather(value) {
   const out = { top: 0, right: 0, bottom: 0, left: 0 };
   if (!value || typeof value !== 'object') return out;

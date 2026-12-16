@@ -184,6 +184,7 @@ async def submit_run_requests(
                     connection_id=request.get("connection_id", ""),
                     model=request.get("model", ""),
                     kind="image",
+                    include_disabled=True,
                 )
                 request.update(
                     {
