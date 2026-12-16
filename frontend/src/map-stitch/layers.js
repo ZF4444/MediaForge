@@ -76,3 +76,24 @@ export function loadPromptSettings(defaults) {
 export function savePromptSettings(settings) {
   try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* private mode: not remembered */ }
 }
+
+// ------------------------------------------------------------------ memory limit (localStorage)
+const MEMORY_LIMIT_KEY = 'mediaforge.mapStitch.memoryLimitMb';
+export const DEFAULT_MEMORY_LIMIT_MB = 4096;
+export const MIN_MEMORY_LIMIT_MB = 512;
+export const MAX_MEMORY_LIMIT_MB = 32768;
+
+/** Whole MB inside [MIN, MAX]; anything else (empty, NaN, out of range) is the default. */
+export function normalizeMemoryLimit(value) {
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n) || n < MIN_MEMORY_LIMIT_MB || n > MAX_MEMORY_LIMIT_MB) return DEFAULT_MEMORY_LIMIT_MB;
+  return n;
+}
+
+export function loadMemoryLimit() {
+  try { return normalizeMemoryLimit(localStorage.getItem(MEMORY_LIMIT_KEY) ?? DEFAULT_MEMORY_LIMIT_MB); } catch { return DEFAULT_MEMORY_LIMIT_MB; }
+}
+
+export function saveMemoryLimit(value) {
+  try { localStorage.setItem(MEMORY_LIMIT_KEY, String(normalizeMemoryLimit(value))); } catch { /* private mode: not remembered */ }
+}

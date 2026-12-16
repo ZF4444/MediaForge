@@ -6,7 +6,7 @@ import '../pages/map-stitch/page.css';
 import { confirmDialog, showToast } from '../components/wf-feedback.js';
 import {
   CENTER_KEY, CENTER_TILE, FEATHER_STEP, MAX_FEATHER, MAX_EXPORT_PIXELS, MAX_SOURCE_BYTES, MAX_SOURCE_PIXELS,
-  boundsOf, expansionTilesFrom, isOutwardExpansionTile, keyOf, labelForTile, normalizeFeather, hasFeather, rankExpansionTiles, templateLayers, tileRect, toneForTile,
+  boundsOf, canMoveInStack, expansionTilesFrom, featherSidesWithBackdrop, isOutwardExpansionTile, keyOf, labelForTile, moveInStack, normalizeFeather, normalizeStackOrder, hasFeather, rankExpansionTiles, templateLayers, tileRect, toneForTile,
 } from './geometry.js';
 import {
   baseName, canvasToBlob, createCanvas, downloadBlob, featheredCanvas, loadImage, releaseImage, renderTemplate, safeName, shrinkReference, styleReferenceBlob,
@@ -16,6 +16,7 @@ import { createZip } from './zip.js';
 import { cache, lightSettings, mergeLightSettings, packProject, unpackProject } from './project.js';
 import {
   CUSTOM_LAYER_COUNT, DEFAULT_LAYER_PROMPTS, DERIVED_LAYERS, LAYERING_PRESETS, LAYERS, LAYER_LABELS, LAYER_SHORT, PRESET_HINTS, PRESET_LAYERS, layerGenerationPlan, layerGenerationPrompt, layeringPlan, loadPromptSettings, savePromptSettings,
+  DEFAULT_MEMORY_LIMIT_MB, MAX_MEMORY_LIMIT_MB, MIN_MEMORY_LIMIT_MB, loadMemoryLimit, saveMemoryLimit,
 } from './layers.js';
 import {
   ASPECT_RATIOS, DEFAULT_RATIO, DEFAULT_RESOLUTION, EXPAND_PROMPT, GenerationAborted, MAX_ART_STYLE_LENGTH, MAX_STYLE_REFERENCES, MAP_IMAGE_FORMATS, PERSPECTIVES, aspectOf, basePrompt, expandPrompt, fetchResult,
@@ -30,7 +31,7 @@ const $ = id => document.getElementById(id);
 const refreshIcons = (root = document) => createIcons({ icons, root });
 const MIN_ZOOM = 0.05;
 const MAX_ZOOM = 8;
-const MEMORY_WARN_MB = 1024;
+let memoryLimitMb = loadMemoryLimit();   // 设置里可改，默认 4096 MB
 const AUTOSAVE_DELAY = 1500;
 
 // ---------------------------------------------------------------- state
@@ -40,6 +41,8 @@ const state = {
   tileImages: {},          // key -> loaded entry (finished overall-layer image)
   layerImages: {},         // layer -> key -> loaded entry
   feathers: {},            // key -> {top,right,bottom,left} in percent
+  stackOrder: [],          // tile keys, bottom first: the later, the higher (see stackKeys)
+  showLevels: false,       // 「层级显示」: hide the cards and print each tile's level number instead
   activeLayer: 'overall',
   overlay: false,          // "叠加显示": every layer stacked on the canvas (display only)
   selectedKey: CENTER_KEY,
@@ -108,6 +111,51 @@ function markSettingsDirty() {
 const allTiles = () => ({ [CENTER_KEY]: CENTER_TILE, ...state.tiles });
 const tileOf = key => (key === CENTER_KEY ? CENTER_TILE : state.tiles[key]);
 
+/**
+ * The stacking order, bottom first, always reconciled with the tiles that exist: tiles created since
+ * the last move (扩展, 全自动扩图) are appended on top, deleted ones drop out, the centre image starts
+ * at the bottom. The result is stored back so a later move starts from the same order.
+ */
+function stackKeys() {
+  const keys = Object.keys(allTiles());
+  const order = normalizeStackOrder(state.stackOrder, keys);
+  if (order.length !== state.stackOrder.length || order.some((key, i) => key !== state.stackOrder[i])) state.stackOrder = order;
+  return state.stackOrder;
+}
+
+/** [key, tile] pairs bottom to top; with `layer`, only tiles that have an image in that layer. */
+function stackedTiles(layer = null) {
+  return stackKeys().filter(key => !layer || imageFor(key, layer)).map(key => [key, tileOf(key)]);
+}
+
+/** Level of a tile among the drawn ones (1 = bottom). Tiles without any image have no level. */
+const hasAnyLayer = key => LAYERS.some(layer => imageFor(key, layer));
+function levelOf(key) {
+  const drawn = stackKeys().filter(hasAnyLayer);
+  const at = drawn.indexOf(key);
+  return at < 0 ? 0 : at + 1;
+}
+
+/**
+ * Sides of a tile whose feather can show something: needs a lower tile with an image in the overall
+ * layer under that side's strip. Feathering is a property of the overall image, so only it counts.
+ */
+function featherSides(key) {
+  return featherSidesWithBackdrop(stackKeys(), allTiles(), hasOverall, key);
+}
+
+/** 图层往上 / 往下: swap with the neighbouring tile that has an image in the current layer. */
+function moveTile(key, direction) {
+  const has = item => Boolean(imageFor(item, state.activeLayer));
+  const next = moveInStack(stackKeys(), has, key, direction);
+  if (next === state.stackOrder) return false;
+  state.stackOrder = next;
+  render();
+  markSettingsDirty();
+  return true;
+}
+const canMoveTile = (key, direction) => canMoveInStack(stackKeys(), item => Boolean(imageFor(item, state.activeLayer)), key, direction);
+
 /** Finished image of a tile for a layer. The overall layer of the centre is the source image. */
 function imageFor(key, layer = state.activeLayer) {
   if (layer === 'overall') return key === CENTER_KEY ? state.source : state.tileImages[key] || null;
@@ -155,11 +203,33 @@ function memoryMb() {
 // ---------------------------------------------------------------- rendering
 const stageEl = $('stage');
 const viewportEl = $('viewport');
-const MEMORY_LIMIT_MB = MEMORY_WARN_MB;
+const sidebarEl = document.querySelector('.ms-float-actions');
 
 function applyTransform() {
   stageEl.style.transform = `translate(${state.pan.x}px, ${state.pan.y}px) scale(${state.zoom})`;
   stageEl.style.setProperty('--ms-zoom', String(state.zoom));
+  positionSelectedCard();
+}
+
+function positionSelectedCard() {
+  const card = stageEl.querySelector('.ms-card-slot.is-selected > [data-ms-card]');
+  if (!card) return;
+  const viewport = viewportEl.getBoundingClientRect();
+  const right = Math.min(viewport.right, sidebarEl.getBoundingClientRect().left);
+  const tile = card.parentElement.getBoundingClientRect();
+  const visible = tile.left < right && tile.right > viewport.left
+    && tile.top < viewport.bottom && tile.bottom > viewport.top;
+  card.style.visibility = visible ? '' : 'hidden';
+  if (!visible) return;
+
+  const { width, height } = card.getBoundingClientRect();
+  const inset = 8;
+  const centerX = tile.left + tile.width / 2;
+  const centerY = tile.top + tile.height / 2;
+  const x = clamp(centerX, viewport.left + width / 2 + inset, right - width / 2 - inset);
+  const y = clamp(centerY, viewport.top + height / 2 + inset, viewport.bottom - height / 2 - inset);
+  card.style.left = `calc(50% + ${(x - centerX) / state.zoom}px)`;
+  card.style.top = `calc(50% + ${(y - centerY) / state.zoom}px)`;
 }
 
 const layersBusy = key => runtime.busy.has(`layers:${key}`) || runtime.layering.has(key);
@@ -170,13 +240,17 @@ const busyText = key => runtime.taskStatus.get(`layers:${key}`) || runtime.taskS
 function featherControls(key) {
   const feather = featherFor(key);
   const k = escapeHtml(key);
-  const btn = (side, arrow) =>
-    `<button type="button" class="ms-feather-btn ms-feather-${side}" data-ms-feather="${side}" data-ms-key="${k}" title="左键增加羽化，右键减少羽化">${arrow} ${feather[side]}%</button>`;
-  const hidden = Boolean(state.hiddenTiles[key]);
+  const open = featherSides(key);
+  // A side with nothing under it cannot show anything, so it cannot be changed. A value set earlier
+  // stays (and can still be lowered to 0) so a reorder never traps a feather the user can't undo.
+  const btn = (side, arrow) => {
+    const stuck = !open[side] && feather[side] === 0;
+    const title = open[side] ? '左键增加羽化，右键减少羽化' : feather[side] > 0 ? '这一边下方没有可露出的图片；右键可减少已设置的羽化' : '这一边下方没有可露出的图片，羽化不会有任何效果';
+    return `<button type="button" class="ms-feather-btn ms-feather-${side}" data-ms-feather="${side}" data-ms-key="${k}" data-ms-open="${open[side] ? 1 : 0}" title="${title}" ${stuck ? 'disabled' : ''}>${arrow} ${feather[side]}%</button>`;
+  };
   return `<div class="ms-feather">
     ${btn('top', '↑')}${btn('left', '←')}
     <div class="ms-feather-mid">
-      <button type="button" class="ms-feather-eye" data-ms-action="toggle-tile-image" data-ms-key="${k}" title="${hidden ? '显示图片' : '隐藏图片'}">${hidden ? '显示图片' : '隐藏图片'}</button>
       <button type="button" class="ms-feather-borders" data-ms-action="toggle-borders" aria-pressed="${state.hideBorders}">不显示边框</button>
     </div>
     ${btn('right', '→')}${btn('bottom', '↓')}
@@ -208,9 +282,24 @@ function actionsHtml(key) {
         : [btn('tile-delete', '删除空框', { danger: true })]),
     ]
     : layerButtons(key, btn);
-  // The centre image is never feathered: it is the reference every other tile blends into.
-  const feather = done && !center && state.activeLayer === 'overall' ? featherControls(key) : '';
+  const hasImage = state.overlay ? LAYERS.some(layer => imageFor(key, layer)) : Boolean(imageFor(key));
+  if (hasImage) rows.push(btn('toggle-tile-image', state.hiddenTiles[key] ? '显示图片' : '隐藏图片'));
+  // 图层往上 / 往下: only tiles that have an image in the current layer take part in the order.
+  const inLayer = Boolean(imageFor(key, state.activeLayer));
+  if (inLayer && !state.overlay) rows.push(stackButtons(key));
+  // Every tile, the centre image included, can be feathered: when it is raised above its neighbours its
+  // edge is the one that needs softening.
+  const feather = done && state.activeLayer === 'overall' ? featherControls(key) : '';
   return `<div class="ms-tile-actions${feather ? ' is-wide' : ''}" data-ms-card>${rows.join('')}${feather}</div>`;
+}
+
+/** The two small order buttons of a card: 往上 covers the neighbouring image, 往下 goes under it. */
+function stackButtons(key) {
+  const k = escapeHtml(key);
+  const level = levelOf(key);
+  const one = (direction, icon, title) =>
+    `<button type="button" class="ms-act-btn ms-stack-btn" data-ms-action="tile-stack-${direction}" data-ms-key="${k}" title="${title}" aria-label="${title}" ${canMoveTile(key, direction) ? '' : 'disabled'}><i data-lucide="${icon}" class="w-4 h-4"></i></button>`;
+  return `<div class="ms-stack-row">${one('up', 'arrow-up', '图层往上：覆盖相邻图片')}<span class="ms-stack-level" title="当前叠放层级（1 为最底层）">第 ${level} 层</span>${one('down', 'arrow-down', '图层往下：置于相邻图片下方')}</div>`;
 }
 
 /**
@@ -266,6 +355,12 @@ function render() {
   const eyeIcon = `<i data-lucide="${state.hideCards ? 'eye' : 'eye-off'}" class="w-4 h-4"></i>`;
   eye.innerHTML = eyeIcon;
   refreshIcons(eye);
+  const levels = $('levelsBtn');
+  levels.setAttribute('aria-pressed', String(state.showLevels));
+  levels.title = state.showLevels ? '返回操作卡片' : '显示叠放层级';
+  levels.setAttribute('aria-label', levels.title);
+  // The eye button has nothing to hide while the numbers replace the cards.
+  eye.disabled = !info || state.showLevels;
   renderLayerTabs();
   const layerAll = $('layerAllBtn');
   layerAll.classList.toggle('hidden', !info || state.activeLayer === 'overall');
@@ -280,8 +375,12 @@ function render() {
   stageEl.style.width = `${info.width}px`;
   stageEl.style.height = `${info.height}px`;
   const parts = state.overlay ? [overlayHtml(info)] : [];
-  // The selected tile is drawn last so its card is never covered by a neighbour.
-  const entries = Object.entries(allTiles()).sort(([a], [b]) => (a === state.selectedKey) - (b === state.selectedKey));
+  // Bottom to top in the stacking order. Selecting a tile does not move it: its card lives in a
+  // separate layer above every tile (see `cards` below), so the card is never covered by a neighbour
+  // while the tile keeps exactly the level the order gives it.
+  const entries = stackedTiles();
+  const stackIndex = Object.fromEntries(stackKeys().map((key, i) => [key, i]));
+  const cards = [];
   for (const [key, tile] of entries) {
     const rect = tileRect(tile, info);
     const entry = state.overlay ? overallFor(key) : imageFor(key);
@@ -295,16 +394,29 @@ function render() {
     let image = '';
     // In 叠加显示 the images are drawn by the preview layer instead (see overlayHtml).
     if (entry && !state.overlay) {
-      const src = state.activeLayer === 'overall' && !center && hasFeather(feather) ? featheredUrl(key, entry, rect, feather) : entry.url;
+      const src = state.activeLayer === 'overall' && hasFeather(feather) ? featheredUrl(key, entry, rect, feather) : entry.url;
       image = `<img class="ms-tile-img" data-ms-layer-img="${state.activeLayer}" src="${src}" alt="" draggable="false">`;
     }
     let overlay = '';
-    if (!state.hideCards) {
+    if (state.showLevels) {
+      // 层级显示: no cards, one big number per drawn tile (an empty frame shows a dash).
+      const level = levelOf(key);
+      overlay = `<div class="ms-level-badge${level ? '' : ' is-empty'}" data-ms-level="${level}">${level || '—'}</div>`;
+    } else if (!state.hideCards) {
       overlay = selected ? actionsHtml(key) : labelHtml(key, tile);
     }
-    parts.push(`<div class="${classes}" data-ms-tile="${escapeHtml(key)}" style="left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:${rect.height}px"><div class="ms-tile-clip">${image}</div>${overlay}</div>`);
+    // Tiles with an image sit above the empty frames, each group in stacking order (as on the original page).
+    const z = (stackIndex[key] ?? 0) + (entry || layered ? entries.length : 0);
+    parts.push(`<div class="${classes}" data-ms-tile="${escapeHtml(key)}" style="left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:${rect.height}px;z-index:${z}"><div class="ms-tile-clip">${image}</div></div>`);
+    // The slot has the tile's box and colour but ignores the mouse; only the card in it takes clicks.
+    if (overlay) {
+      const tone = center ? 'is-center' : `tone-${toneForTile(tile)}`;
+      cards.push(`<div class="ms-card-slot ${tone}${selected ? ' is-selected' : ''}" data-ms-slot="${escapeHtml(key)}" style="left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:${rect.height}px">${overlay}</div>`);
+    }
   }
+  if (cards.length) parts.push(`<div class="ms-cards">${cards.join('')}</div>`);
   stageEl.innerHTML = parts.join('');
+  if (stageEl.querySelector('[data-lucide]')) refreshIcons(stageEl);
   applyTransform();
   updateStats();
 }
@@ -318,14 +430,14 @@ function render() {
  * preview ignores the mouse, so clicks still reach the tiles above it.
  */
 function overlayHtml(info) {
-  const tiles = Object.entries(allTiles()).sort(([a], [b]) => (a === CENTER_KEY) - (b === CENTER_KEY));
+  const tiles = stackedTiles();
   const layers = LAYERS.map(layer => {
     const items = tiles.map(([key, tile]) => {
       const item = imageFor(key, layer);
       if (!item || state.hiddenTiles[key]) return '';
       const rect = tileRect(tile, info);
       const feather = featherFor(key);
-      const src = key !== CENTER_KEY && hasFeather(feather) ? featheredUrl(key, item, rect, feather, layer) : item.url;
+      const src = hasFeather(feather) ? featheredUrl(key, item, rect, feather, layer) : item.url;
       return `<img class="ms-overlay-tile" data-ms-overlay-tile="${escapeHtml(key)}" src="${src}" alt="" draggable="false" style="left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:${rect.height}px">`;
     }).join('');
     return `<div class="ms-overlay-layer" data-ms-overlay-layer="${layer}">${items}</div>`;
@@ -415,8 +527,8 @@ function updateStats() {
   $('statTiles').textContent = `${imageCount()} 张`;
   const mem = memoryMb();
   $('statMemory').textContent = `${mem} MB`;
-  $('memoryCard').classList.toggle('is-warning', mem > MEMORY_LIMIT_MB);
-  $('memoryCard').title = mem > MEMORY_LIMIT_MB ? `已超过内存保护上限 ${MEMORY_LIMIT_MB} MB，自动扩图会暂停` : '';
+  $('memoryCard').classList.toggle('is-warning', mem > memoryLimitMb);
+  $('memoryCard').title = mem > memoryLimitMb ? `已超过内存保护上限 ${memoryLimitMb} MB，自动扩图会暂停` : `内存保护上限 ${memoryLimitMb} MB`;
 }
 
 /** Status pill at the bottom: how many tiles are generating, with a cancel button. */
@@ -485,7 +597,7 @@ function resetState() {
   runtime.session++;
   clearImages();
   Object.assign(state, {
-    source: null, perspective: null, tiles: {}, tileImages: {}, layerImages: {}, feathers: {}, activeLayer: 'overall', selectedKey: CENTER_KEY,
+    source: null, perspective: null, tiles: {}, tileImages: {}, layerImages: {}, feathers: {}, stackOrder: [], activeLayer: 'overall', selectedKey: CENTER_KEY,
     pan: { x: 0, y: 0 }, zoom: 1, hiddenTiles: {},
   });
 }
@@ -581,7 +693,7 @@ function currentModel() {
 
 function guardGeneration() {
   if (!currentModel()) { toast('请先选择图片模型（需在 API 设置中启用图片模型）', 'error'); return false; }
-  if (memoryMb() > MEMORY_WARN_MB) { toast('已占用较多内存，请先保存项目并清空部分图块', 'error'); return false; }
+  if (memoryMb() > memoryLimitMb) { toast('已占用较多内存，请先保存项目并清空部分图块', 'error'); return false; }
   return true;
 }
 
@@ -627,7 +739,7 @@ function trackedGenerate(id, args) {
 function templateFrame(key, tile) {
   const info = stageInfo();
   const rect = tileRect(tile, info);
-  return { layers: templateLayers(tile, key, allTiles(), hasOverall, info), width: rect.width, height: rect.height };
+  return { layers: templateLayers(tile, key, allTiles(), hasOverall, info, stackKeys()), width: rect.width, height: rect.height };
 }
 
 /** The template for a tile. A layout from the tile dialog is drawn first, so the neighbours' overlap covers it. */
@@ -643,15 +755,21 @@ async function templateBlob(key, tile, layout = null) {
  * `custom` comes from the "AI生成" dialog: { extra, artStyle, layout, styleKeys }.
  * Without it (auto expand) the page-wide prompt is used.
  */
-async function generateTile(key, { silent = false, custom = null } = {}) {
+async function generateTile(key, { silent = false, custom = null, prepared = false, signal: roundSignal = null } = {}) {
   const tile = tileOf(key);
-  if (!tile || key === CENTER_KEY || !state.source) return null;
   const id = `overall:${key}`;
-  if (runtime.busy.has(id)) return null;
+  // `prepared`: the caller (a batch) already marked this tile busy and repainted once for the whole batch.
+  if (!tile || key === CENTER_KEY || !state.source) {
+    if (prepared) { setBusy(id, false); render(); }
+    return null;
+  }
+  if (!prepared && runtime.busy.has(id)) return null;
   const source = state.source;
-  const signal = runtime.controller.signal;
-  setBusy(id, true, '准备中');
-  render();
+  const signal = roundSignal || runtime.controller.signal;
+  if (!prepared) {
+    setBusy(id, true, '准备中');
+    render();
+  }
   let generated = null;
   const references = [];
   try {
@@ -788,6 +906,18 @@ function toggleAutoExpand() {
   $('autoDialog').showModal();
 }
 
+/**
+ * Resolve after the browser has painted what was changed so far. The first tile templates are drawn
+ * on 8K canvases in one long main-thread task; without this the "自动扩图中" pill and the closed
+ * dialog only show up after that task. `requestAnimationFrame` never fires in a background tab, so
+ * the timer is the fallback.
+ */
+const nextPaint = () => new Promise(resolve => {
+  const done = () => { clearTimeout(timer); resolve(); };
+  const timer = setTimeout(done, 100);
+  requestAnimationFrame(() => setTimeout(done, 0));
+});
+
 async function autoExpand() {
   if (!state.source || runtime.auto.running) return;
   const target = readCount('autoCount', 4, 1, 100);
@@ -797,6 +927,7 @@ async function autoExpand() {
   runtime.auto = run;
   $('autoProgress').classList.remove('hidden');
   updateTaskInfo();
+  await nextPaint();   // show the running state before the heavy template drawing starts
   const attempted = new Set();
   let done = 0;
   let failed = 0;
@@ -805,15 +936,15 @@ async function autoExpand() {
       // Make the candidates from newly completed tiles available before each ranking.
       let added = 0;
       for (const key of [CENTER_KEY, ...Object.keys(state.tileImages)]) added += expandFrom(key);
-      if (added) { render(); markDirty(); }
+      if (added) markDirty();
       const keys = rankExpansionTiles(allTiles(), hasOverall, key => !attempted.has(key) && !isBusy(key));
       const batch = keys.slice(0, Math.min(limit, target - attempted.size));
-      if (!batch.length) break;
+      if (!batch.length) { if (added) render(); break; }
       batch.forEach(key => attempted.add(key));
       let finished = 0;
-      await Promise.all(batch.map(async key => {
+      const runTile = async key => {
         try {
-          if (await generateTile(key, { silent: true })) done++;
+          if (await generateTile(key, { silent: true, prepared: true, signal: roundSignal })) done++;
         } catch (error) {
           if (error instanceof GenerationAborted || error?.name === 'AbortError') return;
           failed++;
@@ -824,7 +955,25 @@ async function autoExpand() {
           const settled = attempted.size - batch.length + finished;
           $('autoProgressBar').style.width = `${Math.round(settled / target * 100)}%`;
         }
-      }));
+      };
+      // Mark the whole round busy and repaint once. Each tile then draws its 8K template in its own
+      // main-thread task, so the page can paint and react in between instead of freezing for the sum.
+      // A round that was started still finishes after "停止"; only a hard cancel or a replaced project
+      // skips the tiles that have not started yet.
+      const roundSignal = runtime.controller.signal;
+      batch.forEach(key => setBusy(`overall:${key}`, true, '准备中'));
+      render();
+      const running = [];
+      for (const [index, key] of batch.entries()) {
+        await nextPaint();   // also before the first tile, so "准备中" is painted before its 8K template is drawn
+        if (roundSignal.aborted || state.source !== source) {
+          batch.slice(index).forEach(skipped => setBusy(`overall:${skipped}`, false));
+          render();
+          break;
+        }
+        running.push(runTile(key));
+      }
+      await Promise.all(running);
       if (failed && !done) break;
     }
     if (state.source === source) {
@@ -867,14 +1016,13 @@ async function stitchedCanvas(layer) {
   const canvas = createCanvas(bounds.width, bounds.height);
   const ctx = canvas.getContext('2d');
   ctx.imageSmoothingEnabled = false;
-  for (const [key, tile] of Object.entries(allTiles())) {
+  for (const [key, tile] of stackedTiles(layer)) {
     const entry = imageFor(key, layer);
-    if (!entry) continue;
     const left = Math.round((tile.x - bounds.minX) * bounds.unitW);
     const top = Math.round((tile.y - bounds.minY) * bounds.unitH);
     const w = Math.max(1, Math.round(tile.w * bounds.unitW));
     const h = Math.max(1, Math.round(tile.h * bounds.unitH));
-    const feather = key === CENTER_KEY ? normalizeFeather() : featherFor(key);
+    const feather = featherFor(key);
     ctx.drawImage(hasFeather(feather) ? featheredCanvas(entry.image, w, h, feather) : entry.image, left, top, w, h);
   }
   return canvas;
@@ -903,12 +1051,11 @@ async function exportLayersZip() {
       const canvas = createCanvas(common.width, common.height);
       const ctx = canvas.getContext('2d');
       ctx.imageSmoothingEnabled = false;
-      for (const [key, tile] of Object.entries(allTiles())) {
+      for (const [key, tile] of stackedTiles(layer)) {
         const entry = imageFor(key, layer);
-        if (!entry) continue;
         const w = Math.max(1, Math.round(tile.w * common.unitW));
         const h = Math.max(1, Math.round(tile.h * common.unitH));
-        const feather = key === CENTER_KEY ? normalizeFeather() : featherFor(key);
+        const feather = featherFor(key);
         ctx.drawImage(hasFeather(feather) ? featheredCanvas(entry.image, w, h, feather) : entry.image,
           Math.round((tile.x - common.minX) * common.unitW), Math.round((tile.y - common.minY) * common.unitH), w, h);
       }
@@ -929,12 +1076,11 @@ async function exportPsd() {
     const layers = [];
     // PSD lists the bottom layer first: 整体 → 地表 → 蒙版 → 其他层1 → 其他层2.
     for (const layer of LAYERS) {
-      for (const [key, tile] of Object.entries(allTiles())) {
+      for (const [key, tile] of stackedTiles(layer)) {
         const entry = imageFor(key, layer);
-        if (!entry) continue;
         const w = Math.max(1, Math.round(tile.w * bounds.unitW));
         const h = Math.max(1, Math.round(tile.h * bounds.unitH));
-        const feather = key === CENTER_KEY || layer !== 'overall' ? normalizeFeather() : featherFor(key);
+        const feather = layer !== 'overall' ? normalizeFeather() : featherFor(key);
         const canvas = featheredCanvas(entry.image, w, h, feather);
         layers.push({
           name: `${layer}_${key === CENTER_KEY ? 'source' : key}`,
@@ -958,6 +1104,7 @@ async function exportPsd() {
 function cacheSettingsSource() {
   return {
     feathers: state.feathers,
+    stackOrder: stackKeys(),
     activeLayer: state.activeLayer,
     selectedKey: state.selectedKey,
     horizontalOverlapPercent: state.hOverlap,
@@ -981,6 +1128,7 @@ function snapshot() {
       layer, Object.fromEntries(Object.entries(items).map(([key, image]) => [key, wrap(image)])),
     ])),
     feathers: state.feathers,
+    stackOrder: stackKeys(),
     activeLayer: state.activeLayer,
     selectedKey: state.selectedKey,
     horizontalOverlapPercent: state.hOverlap,
@@ -1008,7 +1156,7 @@ async function applyProject(data) {
     }
     resetState();
     Object.assign(state, {
-      source, tiles: data.tiles, tileImages, layerImages, feathers: data.feathers,
+      source, tiles: data.tiles, tileImages, layerImages, feathers: data.feathers, stackOrder: data.stackOrder,
       activeLayer: data.activeLayer, selectedKey: data.selectedKey, hOverlap: data.horizontalOverlapPercent, vOverlap: data.verticalOverlapPercent,
       split: data.expandSplit, pan: data.pan, zoom: data.zoom, hideBorders: data.hidePreviewBorders, hiddenTiles: data.hiddenPreviewTiles,
       perspective: data.perspective,
@@ -1422,6 +1570,7 @@ $('tileArtInput').addEventListener('input', () => { $('tileArtCount').textConten
 // ---------------------------------------------------------------- settings
 function openSettings() {
   $('settingsExpand').value = prompts.expand;
+  $('settingsMemoryLimit').value = memoryLimitMb;
   $('settingsLayers').innerHTML = DERIVED_LAYERS.map(layer => {
     const placeholder = DEFAULT_LAYER_PROMPTS[layer] ? '留空则使用默认提示词' : '留空则不生成';
     // 其他层的默认值是空，恢复默认即清空（不生成该层）。
@@ -1433,6 +1582,14 @@ function openSettings() {
 }
 
 function saveSettings() {
+  const limit = Number($('settingsMemoryLimit').value);
+  if (!Number.isInteger(limit) || limit < MIN_MEMORY_LIMIT_MB || limit > MAX_MEMORY_LIMIT_MB) {
+    toast(`内存限制需为 ${MIN_MEMORY_LIMIT_MB}–${MAX_MEMORY_LIMIT_MB} MB 之间的整数`, 'error');
+    return;
+  }
+  memoryLimitMb = limit;
+  saveMemoryLimit(limit);
+  updateStats();
   prompts.expand = $('settingsExpand').value.trim() || EXPAND_PROMPT;
   for (const field of document.querySelectorAll('[data-ms-layer-prompt]')) {
     const layer = field.dataset.msLayerPrompt;
@@ -1666,7 +1823,10 @@ async function handleAction(action, target) {
     case 'use-base-generate': await useBaseGenerate(); break;
     case 'fit': fitView(); break;
     case 'toggle-borders': state.hideBorders = !state.hideBorders; render(); markSettingsDirty(); break;
+    case 'toggle-levels': state.showLevels = !state.showLevels; render(); break;
     case 'toggle-cards': state.hideCards = !state.hideCards; render(); break;
+    case 'tile-stack-up': moveTile(key, 'up'); break;
+    case 'tile-stack-down': moveTile(key, 'down'); break;
     case 'toggle-tile-image': state.hiddenTiles[key] = !state.hiddenTiles[key]; render(); markSettingsDirty(); break;
     case 'set-layer': state.activeLayer = target.dataset.msLayer; render(); markSettingsDirty(); break;
     case 'select-tile': setSelected(key); break;
@@ -1694,6 +1854,7 @@ async function handleAction(action, target) {
     case 'close-settings': $('settingsDialog').close(); break;
     case 'save-settings': saveSettings(); break;
     case 'reset-expand-prompt': $('settingsExpand').value = EXPAND_PROMPT; break;
+    case 'reset-memory-limit': $('settingsMemoryLimit').value = DEFAULT_MEMORY_LIMIT_MB; break;
     case 'reset-layer-prompt': $(`settingsLayer-${target.dataset.msValue}`).value = DEFAULT_LAYER_PROMPTS[target.dataset.msValue] ?? ''; break;
     case 'close-layering': $('layeringDialog').close(); break;
     case 'pick-layering-preset': layering.preset = target.dataset.msValue; syncLayering(); break;
@@ -1741,6 +1902,8 @@ document.addEventListener('click', event => {
 
 // Feather: left click raises a side by 5%, right click lowers it.
 function nudgeFeather(key, side, delta) {
+  // Raising a feather needs something under that side; lowering is always allowed.
+  if (delta > 0 && !featherSides(key)[side]) { toast('这一边下方没有可露出的图片，羽化不会有效果', 'info'); return; }
   const next = normalizeFeather(state.feathers[key]);
   next[side] = clamp(next[side] + delta, 0, MAX_FEATHER);
   state.feathers[key] = next;
@@ -1755,6 +1918,19 @@ stageEl.addEventListener('contextmenu', event => {
   const button = event.target.closest('[data-ms-feather]');
   if (button) { event.preventDefault(); event.stopPropagation(); nudgeFeather(button.dataset.msKey, button.dataset.msFeather, -FEATHER_STEP); }
 });
+
+/**
+ * The tile under a screen point. A label or card belongs to the tile of its slot, wherever that tile
+ * sits in the stack; otherwise it is the top-most tile frame under the point.
+ */
+function tileKeyAt(x, y) {
+  for (const el of document.elementsFromPoint(x, y)) {
+    const slot = el.closest?.('[data-ms-slot]');
+    if (slot) return slot.dataset.msSlot;
+    if (el.dataset?.msTile) return el.dataset.msTile;
+  }
+  return '';
+}
 
 // Tile selection and pan/zoom on the canvas. Middle/right button pans; a left click selects the tile under the cursor.
 let drag = null;
@@ -1781,8 +1957,8 @@ viewportEl.addEventListener('pointerup', event => {
   drag = null;
   viewportEl.classList.remove('is-panning');
   if (wasClick) {
-    const hit = document.elementsFromPoint(event.clientX, event.clientY).find(el => el.dataset?.msTile);
-    if (hit) setSelected(hit.dataset.msTile);
+    const key = tileKeyAt(event.clientX, event.clientY);
+    if (key) setSelected(key);
     else if (state.selectedKey) { state.selectedKey = ''; render(); }
   } else markSettingsDirty();
 });
@@ -1803,8 +1979,7 @@ viewportEl.addEventListener('drop', event => {
   event.preventDefault();
   const file = event.dataTransfer?.files?.[0];
   if (!file) return;
-  const hit = document.elementsFromPoint(event.clientX, event.clientY).find(el => el.dataset?.msTile);
-  const key = hit?.dataset.msTile;
+  const key = tileKeyAt(event.clientX, event.clientY);
   if (state.source && key && (state.activeLayer !== 'overall' || key !== CENTER_KEY)) uploadTileImage(key, file, state.activeLayer);
   else importSource(file);
 });

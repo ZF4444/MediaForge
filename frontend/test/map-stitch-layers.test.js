@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  DEFAULT_LAYER_PROMPTS, DERIVED_LAYERS, LAYERS, LAYER_LABELS, PRESET_LAYERS, layerGenerationPlan, layerGenerationPrompt, layeringPlan, loadPromptSettings, savePromptSettings,
+  DEFAULT_LAYER_PROMPTS, DEFAULT_MEMORY_LIMIT_MB, DERIVED_LAYERS, LAYERS, LAYER_LABELS, PRESET_LAYERS, layerGenerationPlan, layerGenerationPrompt, layeringPlan, loadMemoryLimit, loadPromptSettings, normalizeMemoryLimit, saveMemoryLimit, savePromptSettings,
 } from '../src/map-stitch/layers.js';
 
 const src = file => readFileSync(resolve(process.cwd(), 'src', file), 'utf8');
@@ -96,6 +96,80 @@ describe('prompt settings', () => {
     expect(main).toContain("case 'reset-layer-prompt': $(`settingsLayer-${target.dataset.msValue}`).value = DEFAULT_LAYER_PROMPTS[target.dataset.msValue] ?? ''; break;");
     expect(main).toContain("expandPrompt(state.perspective, '', prompts.expand)");
     expect(main).not.toMatch(/expandPrompt\(state\.perspective\)[;)]/);
+  });
+});
+
+describe('memory limit setting', () => {
+  beforeEach(() => {
+    const store = new Map();
+    globalThis.localStorage = { getItem: k => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), clear: () => store.clear() };
+  });
+  afterEach(() => { delete globalThis.localStorage; });
+
+  it('defaults to 4096 MB and round-trips through localStorage', () => {
+    expect(DEFAULT_MEMORY_LIMIT_MB).toBe(4096);
+    expect(loadMemoryLimit()).toBe(4096);
+    saveMemoryLimit(8192);
+    expect(loadMemoryLimit()).toBe(8192);
+  });
+
+  it('falls back to the default for empty, non-numeric or out-of-range values', () => {
+    for (const bad of ['', 'abc', null, undefined, 0, -1, 511, 32769]) expect(normalizeMemoryLimit(bad)).toBe(4096);
+    expect(normalizeMemoryLimit(512)).toBe(512);
+    expect(normalizeMemoryLimit(32768)).toBe(32768);
+    localStorage.setItem('mediaforge.mapStitch.memoryLimitMb', 'oops');
+    expect(loadMemoryLimit()).toBe(4096);
+  });
+
+  it('is edited in the settings dialog and drives the warning and every generation guard', () => {
+    expect(html).toContain('id="settingsMemoryLimit"');
+    expect(fn('openSettings')).toContain("$('settingsMemoryLimit').value = memoryLimitMb");
+    expect(fn('saveSettings')).toContain('saveMemoryLimit(limit)');
+    expect(fn('saveSettings')).toContain('updateStats()');
+    expect(main).toContain("case 'reset-memory-limit': $('settingsMemoryLimit').value = DEFAULT_MEMORY_LIMIT_MB; break;");
+    expect(fn('guardGeneration')).toContain('memoryMb() > memoryLimitMb');
+    expect(fn('updateStats')).toContain('mem > memoryLimitMb');
+    expect(main).not.toMatch(/\bMEMORY_WARN_MB\b|\bMEMORY_LIMIT_MB\b/);
+  });
+});
+
+describe('auto expand responsiveness', () => {
+  it('paints the running state before the first tile templates are drawn', () => {
+    const body = fn('autoExpand');
+    const start = body.indexOf('updateTaskInfo();');
+    const paint = body.indexOf('await nextPaint();');
+    const loop = body.indexOf('while (');
+    expect(start).toBeGreaterThan(-1);
+    expect(paint).toBeGreaterThan(start);
+    expect(loop).toBeGreaterThan(paint);
+    // A hidden tab never fires requestAnimationFrame, so a timer must settle the wait too.
+    expect(main).toMatch(/const nextPaint = \(\) => new Promise[\s\S]*?requestAnimationFrame/);
+    expect(main).toMatch(/const nextPaint = \(\) => new Promise[\s\S]*?setTimeout\(done, 100\)/);
+  });
+});
+
+describe('auto expand round start', () => {
+  it('marks the round busy and repaints once, then starts the tiles one paint apart', () => {
+    const body = fn('autoExpand');
+    expect(body).toContain("batch.forEach(key => setBusy(`overall:${key}`, true, '准备中'));");
+    expect(body).toContain('generateTile(key, { silent: true, prepared: true, signal: roundSignal })');
+    expect(body.indexOf('render();', body.indexOf('setBusy(`overall:${key}`, true'))).toBeLessThan(body.indexOf('running.push(runTile(key))'));
+    // Before every tile, the first included: its template drawing must not delay the "准备中" paint.
+    expect(body).toContain('await nextPaint();   // also before the first tile');
+    expect(body).not.toContain('if (index) await nextPaint()');
+    expect(body).toContain('await Promise.all(running);');
+    // A batch no longer repaints the whole stage once per tile before the work begins.
+    expect(body).not.toContain('Promise.all(batch.map(');
+  });
+
+  it('keeps single-tile generation unchanged: it marks itself busy unless the caller already did', () => {
+    const body = fn('generateTile');
+    expect(body).toContain('prepared = false');
+    expect(body).toContain('if (!prepared && runtime.busy.has(id)) return null;');
+    expect(body).toContain("if (!prepared) {\n    setBusy(id, true, '准备中');");
+    // A prepared tile that cannot run must give its busy mark back.
+    expect(body).toContain('if (prepared) { setBusy(id, false); render(); }');
+    expect(main).toContain('await generateTile(key, { custom })');
   });
 });
 

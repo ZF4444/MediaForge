@@ -137,19 +137,23 @@ describe('automatic expansion', () => {
   });
 
   it('finishes every active tile after stop without starting another round', async () => {
-    const runtime = { auto: { running: false } };
+    const runtime = { auto: { running: false }, controller: { signal: { aborted: false } } };
     const state = { source: {}, tileImages: {} };
     const gates = new Map();
     const shown = [];
+    const busyLog = [];
+    const renders = { count: 0 };
     const element = { style: {}, classList: { add() {}, remove() {} } };
     const source = src('map-stitch/main.js');
     const body = source.slice(source.indexOf('async function autoExpand()'), source.indexOf('function stopGeneration()'));
     const { autoExpand, stopAutoExpand } = Function('deps', `
-      const { state, runtime, gates, shown, element, CENTER_KEY } = deps;
+      const { state, runtime, gates, shown, element, busyLog, renders, CENTER_KEY } = deps;
       const readCount = () => 8, concurrency = () => 4, $ = () => element;
       const expandFrom = () => 0, allTiles = () => ({}), hasOverall = () => false, isBusy = () => false;
       const rankExpansionTiles = (tiles, hasImage, canGenerate) => Array.from({ length: 8 }, (_, i) => i).filter(canGenerate);
-      const updateTaskInfo = () => {}, render = () => {}, toast = () => {};
+      const updateTaskInfo = () => {}, render = () => { renders.count++; }, toast = () => {}, markDirty = () => {};
+      const setBusy = (id, on) => busyLog.push([id, on]);
+      const nextPaint = () => new Promise(resolve => setTimeout(resolve, 5));
       const generateTile = async key => {
         await new Promise(resolve => gates.set(key, resolve));
         shown.push(key);
@@ -157,8 +161,18 @@ describe('automatic expansion', () => {
       };
       ${body}
       return { autoExpand, stopAutoExpand };
-    `)({ state, runtime, gates, shown, element, CENTER_KEY });
+    `)({ state, runtime, gates, shown, element, busyLog, renders, CENTER_KEY });
     const run = autoExpand();
+    // The running state is painted first; the first round starts right after.
+    expect(runtime.auto).toMatchObject({ running: true, stop: false });
+    expect(gates.size).toBe(0);
+    // Wait for the opening paint, then the round is marked busy and repainted once.
+    await new Promise(resolve => setTimeout(resolve, 8));
+    // No tile has started before that paint.
+    expect(busyLog).toEqual([0, 1, 2, 3].map(key => [`overall:${key}`, true]));
+    expect(renders.count).toBe(1);
+    expect(gates.size).toBe(0);
+    await new Promise(resolve => setTimeout(resolve, 80));
     expect([...gates.keys()]).toEqual([0, 1, 2, 3]);
     stopAutoExpand();
     expect(runtime.auto).toMatchObject({ running: true, stop: true });
@@ -301,11 +315,15 @@ describe('map stitch layout follows the reference page', () => {
     expect(centerRows).toContain("btn('download-source', '下载'");
     expect(centerRows).toContain("btn('open-generate', 'AI生成'");
     expect(main).toContain('downloadBlob(source.blob, source.name)');
-    expect(main).toContain("done && !center && state.activeLayer === 'overall' ? featherControls(key)");
+    // The centre image can be feathered too (it may be raised above its neighbours).
+    expect(main).toContain("done && state.activeLayer === 'overall' ? featherControls(key)");
   });
 
-  it('keeps the centre image above its neighbours so its button stays clickable', () => {
-    expect(css).toMatch(/\.ms-tile\.is-center\s*\{\s*z-index:\s*2/);
+  it('stacks tiles by the user-adjustable order, not by a fixed rule for the centre image', () => {
+    // The centre no longer sits above everything: z-index is written per tile from the stacking order.
+    expect(css).not.toMatch(/\.ms-tile\.is-center\s*\{\s*z-index/);
+    expect(css).not.toMatch(/\.ms-tile\.is-selected\s*\{\s*z-index/);
+    expect(main).toContain('z-index:${z}');
   });
 });
 
@@ -329,5 +347,28 @@ describe('tile colour and name', () => {
     expect(name(-0.85, 0)).toBe('左侧');
     expect(name(0.85, -0.85)).toBe('右0.85 上0.85');
     expect(name(1.7, 0.85)).toBe('右1.70 下0.85');
+  });
+});
+
+describe('selected tile card positioning', () => {
+  it('keeps the card inside the viewport during zoom and hides it when the tile leaves', () => {
+    const main = src('map-stitch/main.js');
+    const body = main.slice(main.indexOf('function positionSelectedCard()'), main.indexOf('\nconst layersBusy'));
+    let tile = { left: 250, right: 850, top: -300, bottom: 300, width: 600, height: 600 };
+    const card = {
+      style: {},
+      parentElement: { getBoundingClientRect: () => tile },
+      getBoundingClientRect: () => ({ width: 200, height: 100 }),
+    };
+    const viewport = { left: 0, right: 500, top: 0, bottom: 400 };
+    const position = Function('stageEl', 'viewportEl', 'sidebarEl', 'state', 'clamp', `${body}; return positionSelectedCard;`)(
+      { querySelector: () => card }, { getBoundingClientRect: () => viewport },
+      { getBoundingClientRect: () => ({ left: 420 }) }, { zoom: 2 }, (value, min, max) => Math.max(min, Math.min(max, value)),
+    );
+    position();
+    expect(card.style).toEqual({ visibility: '', left: 'calc(50% + -119px)', top: 'calc(50% + 29px)' });
+    tile = { ...tile, left: 425, right: 1025 };
+    position();
+    expect(card.style.visibility).toBe('hidden');
   });
 });

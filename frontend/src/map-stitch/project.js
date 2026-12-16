@@ -64,6 +64,7 @@ export const cache = {
 export function lightSettings(state) {
   return {
     tileFeathers: state.feathers,
+    tileStackOrder: state.stackOrder,
     activeLayer: state.activeLayer,
     selectedKey: state.selectedKey,
     horizontalOverlapPercent: state.horizontalOverlapPercent,
@@ -131,6 +132,7 @@ export async function packProject(state) {
       layer, Object.fromEntries(Object.entries(items).map(([key, image]) => [key, describe(layer, key, image)])),
     ])),
     tileFeathers: state.feathers,
+    tileStackOrder: state.stackOrder,
     activeLayer: state.activeLayer,
     selectedKey: state.selectedKey,
     horizontalOverlapPercent: state.horizontalOverlapPercent,
@@ -198,6 +200,8 @@ export async function unpackProject(blob) {
 function cleanSettings(manifest) {
   return {
     feathers: Object.fromEntries(Object.entries(manifest.tileFeathers || {}).map(([key, value]) => [key, normalizeFeather(value)])),
+    // Reconciled with the tiles that really exist when the project is applied (normalizeStackOrder).
+    stackOrder: Array.isArray(manifest.tileStackOrder) ? manifest.tileStackOrder.filter(key => typeof key === 'string') : [],
     activeLayer: LAYERS.includes(manifest.activeLayer) ? manifest.activeLayer : 'overall',
     selectedKey: typeof manifest.selectedKey === 'string' ? manifest.selectedKey : CENTER_KEY,
     horizontalOverlapPercent: Math.max(0, Math.min(95, finite(manifest.horizontalOverlapPercent, 15))),

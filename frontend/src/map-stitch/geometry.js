@@ -103,10 +103,98 @@ export function boundsOf(tiles, unitW, unitH) {
  * target's top-left corner. Drawing them in order onto a target-sized canvas produces the
  * template image sent to the model as a reference.
  */
-export function templateLayers(target, targetKey, tiles, hasImage, stage) {
+// ---------------------------------------------------------------- stacking order
+// One order for the whole map, bottom first: the later a key, the higher the tile. The canvas, every
+// export, the 叠加显示 preview and the template sent to the model all draw tiles in this order, so
+// what the user sees is what is exported and what the model is shown.
+
+/**
+ * Normalise a saved order against the tiles that exist now: keep saved keys that still exist (once
+ * each), then append the missing ones in `keys` order. The centre image goes first by default.
+ */
+export function normalizeStackOrder(saved, keys) {
+  const known = new Set(keys);
+  const seen = new Set();
+  const order = [];
+  for (const key of Array.isArray(saved) ? saved : []) {
+    if (typeof key === 'string' && known.has(key) && !seen.has(key)) { seen.add(key); order.push(key); }
+  }
+  for (const key of keys) if (!seen.has(key)) { seen.add(key); order.push(key); }
+  return order;
+}
+
+/** Tiles that have an image in some layer, bottom to top. `has(key)` tells whether a tile counts. */
+export function orderedKeys(order, has) {
+  return order.filter(key => has(key));
+}
+
+/**
+ * Move `key` one step up or down among the tiles that count (`has`), swapping with its neighbour in
+ * the full order. Tiles that do not count keep their place. Returns the new order, or the same
+ * array when the move is not possible (already at that end, or the tile does not count).
+ */
+export function moveInStack(order, has, key, direction) {
+  const counted = order.filter(item => has(item));
+  const at = counted.indexOf(key);
+  const to = direction === 'up' ? at + 1 : at - 1;
+  if (at < 0 || to < 0 || to >= counted.length) return order;
+  const other = counted[to];
+  const next = [...order];
+  const i = next.indexOf(key);
+  const j = next.indexOf(other);
+  next[i] = other;
+  next[j] = key;
+  return next;
+}
+
+/**
+ * Which sides of a tile have something under them to show through when that side is feathered.
+ *
+ * Feathering turns the edge itself transparent, fading inward, so it reveals what lies under the
+ * edge line: a tile lower in the stack, with an image, that covers part of that edge (the line, not
+ * just the area near it). Where the lower tile does not reach the edge line, the feathered edge
+ * would only show the empty canvas, so that side's button is disabled.
+ *
+ * A lower tile covers a tile's left edge when it spans x = target.x (strictly crosses it) and
+ * overlaps the edge's vertical extent; the other sides are the same with the axes swapped.
+ */
+export function featherSidesWithBackdrop(order, tiles, has, key) {
+  const target = tiles[key];
+  const sides = { top: false, right: false, bottom: false, left: false };
+  const at = order.indexOf(key);
+  if (!target || at <= 0) return sides;
+  const EPS = 1e-6;
+  const left = target.x;
+  const top = target.y;
+  const right = target.x + target.w;
+  const bottom = target.y + target.h;
+  // The line x = value is covered over [lo, hi] when the lower tile crosses it and overlaps that span.
+  const crossesX = (tile, x) => tile.x < x - EPS && tile.x + tile.w > x + EPS;
+  const crossesY = (tile, y) => tile.y < y - EPS && tile.y + tile.h > y + EPS;
+  const spanX = tile => Math.min(right, tile.x + tile.w) - Math.max(left, tile.x) > EPS;
+  const spanY = tile => Math.min(bottom, tile.y + tile.h) - Math.max(top, tile.y) > EPS;
+  for (const other of order.slice(0, at)) {
+    const tile = tiles[other];
+    if (!tile || !has(other)) continue;
+    if (crossesX(tile, left) && spanY(tile)) sides.left = true;
+    if (crossesX(tile, right) && spanY(tile)) sides.right = true;
+    if (crossesY(tile, top) && spanX(tile)) sides.top = true;
+    if (crossesY(tile, bottom) && spanX(tile)) sides.bottom = true;
+  }
+  return sides;
+}
+
+export function canMoveInStack(order, has, key, direction) {
+  return moveInStack(order, has, key, direction) !== order;
+}
+
+export function templateLayers(target, targetKey, tiles, hasImage, stage, order = null) {
   const targetRect = tileRect(target, stage);
   const layers = [];
-  for (const [key, tile] of Object.entries(tiles)) {
+  // Bottom to top, so where neighbours overlap the template shows what the canvas and exports show.
+  const keys = order ? order.filter(key => tiles[key]) : Object.keys(tiles);
+  for (const key of keys) {
+    const tile = tiles[key];
     if (key === targetKey || !hasImage(key)) continue;
     if (!tilesIntersect(target, tile, stage)) continue;
     const rect = tileRect(tile, stage);

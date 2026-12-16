@@ -36,6 +36,7 @@ export function createLayoutEditor(dom) {
   let colorId = LAYOUT_COLORS[0].id;
   let widthPercent = DEFAULT_BRUSH_PERCENT;
   let draft = null;        // stroke being drawn (or the open polygon)
+  let brushPointer = null;
   let hover = null;        // pointer position while a polygon is open
   let active = null;       // pointer-driven gesture: { pointerId, stroke }
   let moving = null;       // element drag: { pointerId, element, offset }
@@ -63,6 +64,18 @@ export function createLayoutEditor(dom) {
     if (points.length === 1) return `<circle cx="${points[0].x}" cy="${points[0].y}" r="${stroke.mode === 'brush' ? lineWidth / 2 : 3}" fill="${color}"></circle>`;
     const line = points.map(p => `${p.x},${p.y}`).join(' ');
     return `<polyline points="${line}" fill="none" stroke="${color}" stroke-width="${stroke.mode === 'brush' ? lineWidth : 2}" stroke-linecap="round" stroke-linejoin="round"></polyline>`;
+  }
+
+  function updateBrushCursor() {
+    const cursor = dom.svg.querySelector('.ms-brush-cursor');
+    if (!cursor) return;
+    cursor.style.display = brushPointer ? '' : 'none';
+    if (!brushPointer) return;
+    const { color, lineWidth } = strokePixels(active?.stroke || { colorId, widthPercent, points: [] }, width, height);
+    cursor.setAttribute('cx', brushPointer.x * width);
+    cursor.setAttribute('cy', brushPointer.y * height);
+    cursor.setAttribute('r', lineWidth / 2);
+    cursor.setAttribute('fill', color);
   }
 
   function drawSvg() {
@@ -93,7 +106,10 @@ export function createLayoutEditor(dom) {
       const rect = elementRect(current, width, height);
       parts.push(`<rect x="${rect.x}" y="${rect.y}" width="${rect.width}" height="${rect.height}" fill="none" stroke="#1677ff" stroke-width="2" stroke-dasharray="5 3" vector-effect="non-scaling-stroke"></rect>`);
     }
+    if (mode === 'brush') parts.push('<circle class="ms-brush-cursor" aria-hidden="true"></circle>');
     dom.svg.innerHTML = parts.join('');
+    dom.svg.classList.toggle('is-brush', mode === 'brush');
+    updateBrushCursor();
     dom.svg.classList.toggle('is-elements', mode === 'element');
   }
 
@@ -146,6 +162,16 @@ export function createLayoutEditor(dom) {
     const box = dom.svg.getBoundingClientRect();
     return { x: clamp01((event.clientX - box.left) / box.width), y: clamp01((event.clientY - box.top) / box.height) };
   };
+
+  function trackBrushPointer(event) {
+    if (mode !== 'brush' || event.pointerType === 'touch') return;
+    const box = dom.svg.getBoundingClientRect();
+    brushPointer = event.clientX >= box.left && event.clientX <= box.right
+      && event.clientY >= box.top && event.clientY <= box.bottom ? pointOf(event) : null;
+    updateBrushCursor();
+  }
+
+  dom.svg.addEventListener('pointerenter', trackBrushPointer);
 
   function commit(stroke) {
     draft = null;
@@ -205,6 +231,7 @@ export function createLayoutEditor(dom) {
   });
 
   dom.svg.addEventListener('pointermove', event => {
+    trackBrushPointer(event);
     if (moving && moving.pointerId === event.pointerId) {
       const point = pointOf(event);
       dragPreview = { ...moving.element, center: { x: point.x + moving.offset.x, y: point.y + moving.offset.y } };
@@ -243,13 +270,18 @@ export function createLayoutEditor(dom) {
   };
   dom.svg.addEventListener('pointercancel', abortGesture);
   dom.svg.addEventListener('lostpointercapture', abortGesture);
-  dom.svg.addEventListener('pointerleave', () => { if (polygon()) { hover = null; drawSvg(); } });
+  dom.svg.addEventListener('pointerleave', () => {
+    brushPointer = null;
+    updateBrushCursor();
+    if (polygon()) { hover = null; drawSvg(); }
+  });
 
   // ------------------------------------------------------------ controls
   dom.modeSelect.addEventListener('click', event => {
     const button = event.target.closest('[data-mode]');
     if (!button || busy()) return;
     mode = button.dataset.mode;
+    brushPointer = null;
     if (mode === 'element' && !selectedId && model.elements.length) selectedId = model.elements[model.elements.length - 1].id;
     refresh();
   });
@@ -266,6 +298,7 @@ export function createLayoutEditor(dom) {
   });
   dom.widthInput.addEventListener('input', () => {
     widthPercent = Math.min(MAX_BRUSH_PERCENT, Math.max(MIN_BRUSH_PERCENT, Number(dom.widthInput.value) || DEFAULT_BRUSH_PERCENT));
+    updateBrushCursor();
     dom.widthValue.textContent = `笔刷宽度 ${widthPercent}%`;
   });
   dom.undoBtn.addEventListener('click', () => {
@@ -348,14 +381,14 @@ export function createLayoutEditor(dom) {
       selectedId = model.elements.length ? model.elements[model.elements.length - 1].id : '';
       colorId = LAYOUT_COLORS[0].id;
       widthPercent = DEFAULT_BRUSH_PERCENT;
-      draft = hover = active = moving = dragPreview = null;
+      brushPointer = draft = hover = active = moving = dragPreview = null;
       loading = false;
       dom.error.textContent = '';
       dom.meaning.value = '';
       refresh();
     },
     /** Drop any half-finished gesture, e.g. when the dialog is closed with Escape. */
-    reset() { draft = hover = active = moving = dragPreview = null; },
+    reset() { brushPointer = draft = hover = active = moving = dragPreview = null; },
     /** Draw a layout onto a canvas context (used to build the reference image). */
     draw: drawLayout,
   };

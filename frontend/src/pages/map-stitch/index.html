@@ -94,6 +94,8 @@
             <button id="bordersBtn" type="button" class="ms-tool-btn" data-ms-action="toggle-borders" title="隐藏或显示边框">隐藏<br>边框</button>
             <!-- 与原站一致：眼睛按钮隐藏或显示所有图块上的操作卡片 -->
             <button id="eyeBtn" type="button" class="ms-tool-btn" data-ms-action="toggle-cards" data-ms-need="source" title="隐藏全部卡片" aria-label="隐藏全部卡片" aria-pressed="false"><i data-lucide="eye-off" class="w-4 h-4"></i></button>
+            <!-- 层级显示：隐藏所有操作卡片，在每个图块上显示大号层级数字（1 为最底层） -->
+            <button id="levelsBtn" type="button" class="ms-tool-btn" data-ms-action="toggle-levels" data-ms-need="source" title="显示叠放层级" aria-label="显示叠放层级" aria-pressed="false"><i data-lucide="layers" class="w-4 h-4"></i></button>
             <button type="button" class="ms-tool-btn" data-ms-action="open-help" title="使用说明">ⓘ</button>
         </div>
         <div id="memoryCard" class="ms-memory">
@@ -253,6 +255,11 @@
                 <div class="ms-field-head"><label class="ms-label" for="settingsExpand">生图提示词</label><button type="button" class="ms-link-btn" data-ms-action="reset-expand-prompt">恢复默认</button></div>
                 <textarea id="settingsExpand" class="transfer-prompt" rows="6"></textarea>
                 <p class="ms-note">「AI生成」和「全自动扩图」用这段提示词补全透明区域，末尾会自动加上当前视角。</p>
+            </div>
+            <div class="ms-field">
+                <div class="ms-field-head"><label class="ms-label" for="settingsMemoryLimit">内存限制（MB）</label><button type="button" class="ms-link-btn" data-ms-action="reset-memory-limit">恢复默认</button></div>
+                <input id="settingsMemoryLimit" class="size-select" type="number" min="512" max="32768" step="256" value="4096" inputmode="numeric">
+                <p class="ms-note">按已解码图片估算（宽×高×4 字节）。超过上限时数值变红，并暂停生成和自动扩图。默认 4096 MB，范围 512–32768。8K 图每张约 255 MB，浏览器实际占用会高于该估算值。</p>
             </div>
             <div class="ms-settings-group">
                 <span class="ms-label">分层生成提示词</span>
