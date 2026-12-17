@@ -32,7 +32,16 @@ export function exportScheduler(signal) {
   let lastYield = performance.now();
   return async () => {
     if (performance.now() - lastYield >= 16) {
-      await new Promise(resolve => setTimeout(resolve, 0));
+      // Yield to the event loop without waiting for a background-tab timer.
+      await new Promise(resolve => {
+        const { port1, port2 } = new MessageChannel();
+        port1.onmessage = () => {
+          port1.close();
+          port2.close();
+          resolve();
+        };
+        port2.postMessage(null);
+      });
       lastYield = performance.now();
     }
     signal.throwIfAborted();
