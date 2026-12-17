@@ -166,10 +166,11 @@
         .ms-side-btn {
             display:flex; align-items:center; justify-content:flex-start; gap:8px;
             width:100%; height:38px; padding:0 12px; border:1px solid var(--line); border-radius:10px;
-            background:var(--ms-float); color:var(--ms-ink); font-size:13px; font-weight:800; cursor:pointer;
+            background:var(--ms-float); color:var(--ms-ink); font-size:13px; font-weight:800; text-decoration:none; cursor:pointer;
             box-shadow:0 8px 20px rgba(0,0,0,.1); transition:all .2s var(--easing);
         }
         .ms-side-btn:hover:not(:disabled) { border-color:var(--accent); }
+        .ms-side-btn:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
         .ms-side-btn[aria-pressed="true"] { border-color:var(--accent); color:var(--accent); }
         .ms-side-btn:disabled { opacity:.45; cursor:not-allowed; }
 

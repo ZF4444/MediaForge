@@ -2,6 +2,8 @@ FROM node:22-bookworm-slim@sha256:e9f565d32859f0cbfb52125eafe8be39390f24dac302dc
 WORKDIR /src
 COPY frontend/ ./frontend/
 COPY static/ ./static/
+COPY docs/地图扩展使用说明.md ./docs/
+COPY docs/assets/map-expand/ ./docs/assets/map-expand/
 WORKDIR /src/frontend
 RUN npm ci && npm run build
 

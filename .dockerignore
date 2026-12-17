@@ -17,4 +17,8 @@ frontend/node_modules
 frontend/dist
 static/dist
 config/deploy
-docs
+docs/*
+!docs/地图扩展使用说明.md
+!docs/assets/
+docs/assets/*
+!docs/assets/map-expand/

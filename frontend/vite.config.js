@@ -1,7 +1,8 @@
-import { defineConfig, build as viteBuild } from 'vite';
+import { defineConfig, build as viteBuild, searchForWorkspaceRoot } from 'vite';
 import { relative, resolve, sep } from 'path';
 import { fileURLToPath } from 'url';
 import { readFileSync } from 'fs';
+import { guideMediaDirectory, mapStitchGuide } from './scripts/map-stitch-guide.mjs';
 
 const frontendRoot = fileURLToPath(new URL('.', import.meta.url));
 const repoRoot = resolve(frontendRoot, '..');
@@ -388,6 +389,7 @@ export const pages = [
   { page: 'gaussian', mainSrc: 'frontend/src/gaussian/main.js', handwrittenFiles: [], htmlSrc: 'frontend/src/pages/gaussian/index.html', isPage: true },
   { page: 'pose-studio', mainSrc: 'frontend/src/pose-studio/main.js', handwrittenFiles: [], htmlSrc: 'frontend/src/pages/pose-studio/index.html', isPage: true },
   { page: 'map-stitch', mainSrc: 'frontend/src/map-stitch/main.js', handwrittenFiles: [], htmlSrc: 'frontend/src/pages/map-stitch/index.html', isPage: true },
+  { page: 'map-stitch-guide', htmlSrc: 'frontend/src/pages/map-stitch-guide/index.html', isPage: true },
   { page: 'feedback-admin', mainSrc: 'frontend/src/pages/feedback-admin/main.js', handwrittenFiles: [], htmlSrc: 'frontend/src/pages/feedback-admin/index.html', isPage: true },
   { page: 'gpt-chat', mainSrc: 'frontend/src/gpt-chat/main.js', handwrittenFiles: [], htmlSrc: 'frontend/src/pages/gpt-chat/index.html', isPage: true },
   { page: 'index', mainSrc: 'frontend/src/index/main.js', handwrittenFiles: [], htmlSrc: 'frontend/src/pages/index/index.html', isPage: true },
@@ -406,7 +408,7 @@ export const modulePages = new Set([
   'login', 'public-video-links', 'storage-quota', 'workflow-config', 'ai-connections', 'canvas-manager',
   'access-control', 'feedback-admin', 'user-management', 'my-account',
   'user-data-migration', 'gpt-chat', 'broadcast-admin', 'gaussian-viewer',
-  'fbx-node-picker', 'angle', 'gaussian', 'pose-studio', 'map-stitch', 'vnccs', 'workflow-settings', 'index',
+  'fbx-node-picker', 'angle', 'gaussian', 'pose-studio', 'map-stitch', 'map-stitch-guide', 'vnccs', 'workflow-settings', 'index',
   'api-settings', 'asset-manager', 'storage-manager', 'comfyui-settings', 'rh-workflow-settings', 'canvas', 'vnccs-pose-studio-embed',
 ]);
 
@@ -437,7 +439,8 @@ function viteConfig({ dev = false } = {}) {
     ...(dev ? {} : { configFile: false }),
     publicDir: resolve(frontendRoot, 'public'),
     base: dev ? '/' : '/static/',
-    plugins: [staticPageDev(), assetManagerFeatures(), canvasFeatures(), comfyUiFeatures(), rhWorkflowFeatures(), vnccsPoseStudio(), i18nFeatures(), themeFeatures()],
+    plugins: [staticPageDev(), mapStitchGuide({ dev }), assetManagerFeatures(), canvasFeatures(), comfyUiFeatures(), rhWorkflowFeatures(), vnccsPoseStudio(), i18nFeatures(), themeFeatures()],
+    server: { fs: { allow: [searchForWorkspaceRoot(frontendRoot), guideMediaDirectory] } },
     build: {
       outDir: resolve(repoRoot, 'static'),
       emptyOutDir: false,
@@ -494,6 +497,7 @@ export async function buildFrontend() {
   }
   rmSync(resolve(repoRoot, 'static/dist/chunks'), { recursive: true, force: true });
   rmSync(resolve(repoRoot, 'static/dist/assets'), { recursive: true, force: true });
+  rmSync(resolve(repoRoot, 'static/dist/map-stitch-guide'), { recursive: true, force: true });
   rmSync(resolve(repoRoot, 'static/src'), { recursive: true, force: true });
   await viteBuild(compatibilityConfig);
   // The legacy public tree may still contain copied compatibility artifacts;
