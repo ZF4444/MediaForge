@@ -1,4 +1,4 @@
-import { canvasToBlob, featheredCanvas } from './compose.js';
+import { canvasToBlob, createCanvas } from './compose.js';
 
 /** Keep display-only bitmap work serial and release previews when they leave the display set. */
 export function createStagePreview() {
@@ -8,7 +8,7 @@ export function createStagePreview() {
 
   async function drain() {
     while (pending.length) {
-      const { image, entry, rect, feather, size, key } = pending.shift();
+      const { image, entry, rect, size, key } = pending.shift();
       let cached = cache.get(key);
       if (!cached) {
         const scale = Math.min(1, size / Math.max(rect.width, rect.height));
@@ -18,7 +18,8 @@ export function createStagePreview() {
         let canvas;
         try {
           bitmap = await createImageBitmap(entry.blob, { resizeWidth: width, resizeHeight: height, resizeQuality: 'high' });
-          canvas = featheredCanvas(bitmap, width, height, feather);
+          canvas = createCanvas(width, height);
+          canvas.getContext('2d').drawImage(bitmap, 0, 0);
           const blob = await canvasToBlob(canvas, 'image/webp', 0.92);
           cached = { url: URL.createObjectURL(blob) };
           cache.set(key, cached);
@@ -51,8 +52,8 @@ export function createStagePreview() {
     wanted = new Set();
     pending = [];
     for (const item of items) {
-      const { image, entry, rect, feather, size } = item;
-      const key = JSON.stringify([entry.url, rect.width, rect.height, feather, size]);
+      const { image, entry, rect, size } = item;
+      const key = JSON.stringify([entry.url, rect.width, rect.height, size]);
       // Keep the current image available while its replacement is generated.
       if (image.dataset.previewShown) wanted.add(image.dataset.previewShown);
       wanted.add(key);

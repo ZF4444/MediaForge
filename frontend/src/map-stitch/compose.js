@@ -1,7 +1,5 @@
 // Canvas compositing helpers shared by the stage, templates and exports.
 
-import { applyFeatherToPixels, hasFeather } from './geometry.js';
-
 export function createCanvas(width, height) {
   const canvas = document.createElement('canvas');
   canvas.width = Math.max(1, Math.round(width));
@@ -28,19 +26,6 @@ export function loadImage(blob, name = 'image.png') {
 
 export function releaseImage(entry) {
   if (entry?.url) URL.revokeObjectURL(entry.url);
-}
-
-/** Draw `image` scaled to width x height with per-edge feathering applied to its alpha. */
-export function featheredCanvas(image, width, height, feather) {
-  const canvas = createCanvas(width, height);
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  ctx.imageSmoothingEnabled = false;
-  ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
-  if (!hasFeather(feather)) return canvas;
-  const data = ctx.getImageData(0, 0, canvas.width, canvas.height);
-  applyFeatherToPixels(data.data, canvas.width, canvas.height, feather);
-  ctx.putImageData(data, 0, 0);
-  return canvas;
 }
 
 /**

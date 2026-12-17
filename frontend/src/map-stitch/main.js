@@ -9,7 +9,7 @@ import '../pages/map-stitch/page.css';
 import { confirmDialog, showToast } from '../components/wf-feedback.js';
 import {
   CENTER_KEY, CENTER_TILE, FEATHER_STEP, MAX_FEATHER, MAX_SOURCE_BYTES, MAX_SOURCE_PIXELS,
-  boundsOf, canMoveInStack, expansionTilesFrom, featherSidesWithBackdrop, isOutwardExpansionTile, keyOf, labelForTile, moveInStack, normalizeFeather, normalizeStackOrder, hasFeather, rankExpansionTiles, templateLayers, tileRect, toneForTile,
+  boundsOf, canMoveInStack, expansionTilesFrom, featherSidesWithBackdrop, isOutwardExpansionTile, keyOf, labelForTile, moveInStack, normalizeFeather, normalizeStackOrder, rankExpansionTiles, templateLayers, tileRect, toneForTile,
 } from './geometry.js';
 import {
   baseName, canvasToBlob, createCanvas, downloadBlob, loadImage, releaseImage, renderTemplate, safeName, shrinkReference, styleReferenceBlob,
@@ -216,13 +216,12 @@ const stageImages = [];
 let originalDisplay = localStorage.getItem('map-stitch-display-quality') === 'original';
 let previewTimer;
 let wheelFrame;
-let featherBeforeRender;
 
-function stageImageAttribute(key, layer, entry, rect, feather) {
+function stageImageAttribute(key, layer, entry, rect) {
   const identity = escapeHtml(JSON.stringify([layer, key, entry.url]));
   const attribute = `data-stage-image="${identity}"`;
   if (originalDisplay) return `${attribute} src="${entry.url}"`;
-  const index = stageImages.push({ entry, rect, feather }) - 1;
+  const index = stageImages.push({ entry, rect }) - 1;
   return `${attribute} data-preview-index="${index}"`;
 }
 
@@ -250,7 +249,7 @@ function refreshStagePreviews(upgrade = false) {
 
 function scheduleStagePreviews() {
   clearTimeout(previewTimer);
-  if (!originalDisplay && !featherBeforeRender) previewTimer = setTimeout(() => refreshStagePreviews(true), 150);
+  if (!originalDisplay) previewTimer = setTimeout(() => refreshStagePreviews(true), 150);
 }
 
 function applyTransform() {
@@ -301,7 +300,7 @@ const busyText = key => runtime.taskStatus.get(`layers:${key}`) || runtime.taskS
 
 /** Cross-shaped feather controls: left click raises a side by 5%, right click lowers it. */
 function featherControls(key) {
-  const feather = featherBeforeRender ? normalizeFeather(featherBeforeRender[key]) : featherFor(key);
+  const feather = featherFor(key);
   const k = escapeHtml(key);
   const open = featherSides(key);
   // A side with nothing under it cannot show anything, so it cannot be changed. A value set earlier
@@ -431,9 +430,10 @@ function replaceStageContent(html) {
   stageEl.replaceChildren(template.content);
 }
 
-function render(waitForImages = false) {
+function render() {
   stageImages.length = 0;
   $('displayQualityBtn').setAttribute('aria-pressed', String(originalDisplay));
+  $('displayQualityLabel').textContent = originalDisplay ? '原图显示' : '缩略显示';
   const info = stageInfo();
   $('emptyHint').classList.toggle('hidden', Boolean(info));
   $('perspectiveSelect').disabled = Boolean(info);
@@ -494,12 +494,10 @@ function render(waitForImages = false) {
     const layered = state.overlay && LAYERS.some(layer => imageFor(key, layer));
     const classes = ['ms-tile', center ? 'is-center' : `tone-${toneForTile(tile)}`, entry || layered ? '' : 'is-empty', selected ? 'is-selected' : '',
       layered ? 'is-overlay-frame' : '', state.hiddenTiles[key] ? 'is-hidden' : '', isBusy(key) ? 'is-busy' : ''].filter(Boolean).join(' ');
-    const feather = featherFor(key);
     let image = '';
     // In 叠加显示 the images are drawn by the preview layer instead (see overlayHtml).
     if (entry && !state.overlay) {
-      const applyFeather = state.activeLayer === 'overall' && hasFeather(feather);
-      const source = stageImageAttribute(key, state.activeLayer, entry, rect, applyFeather ? feather : {});
+      const source = stageImageAttribute(key, state.activeLayer, entry, rect);
       image = `<img class="ms-tile-img" data-ms-layer-img="${state.activeLayer}" ${source} alt="" draggable="false">`;
     }
     let overlay = '';
@@ -521,22 +519,11 @@ function render(waitForImages = false) {
   }
   if (cards.length) parts.push(`<div class="ms-cards">${cards.join('')}</div>`);
   replaceStageContent(parts.join(''));
-  if (originalDisplay) updateOriginalFeatherMasks(info);
-  const previews = refreshStagePreviews(true);
+  updateFeatherMasks(info);
+  refreshStagePreviews(true);
   if (stageEl.querySelector('[data-lucide]')) refreshIcons(stageEl);
   updateStats();
   applyTransform();
-  if (waitForImages) {
-    const images = [...stageEl.querySelectorAll('[data-stage-image]')];
-    return previews.then(() => {
-      return Promise.all(images.map(image => {
-        if (image.dataset.previewRequest && image.dataset.previewRequest !== image.dataset.previewShown) {
-          throw new Error('羽化预览生成失败');
-        }
-        return image.decode();
-      }));
-    });
-  }
 }
 
 /**
@@ -554,8 +541,7 @@ function overlayHtml(info) {
       const item = imageFor(key, layer);
       if (!item || state.hiddenTiles[key]) return '';
       const rect = tileRect(tile, info);
-      const feather = featherFor(key);
-      const source = stageImageAttribute(key, layer, item, rect, feather);
+      const source = stageImageAttribute(key, layer, item, rect);
       return `<img class="ms-overlay-tile" data-ms-overlay-tile="${escapeHtml(key)}" ${source} alt="" draggable="false" style="left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:${rect.height}px">`;
     }).join('');
     return `<div class="ms-overlay-layer" data-ms-overlay-layer="${layer}">${items}</div>`;
@@ -563,7 +549,7 @@ function overlayHtml(info) {
   return `<div class="ms-overlay" aria-label="全图层叠加预览">${layers}</div>`;
 }
 
-function updateOriginalFeatherMasks(info) {
+function updateFeatherMasks(info) {
   if (!info || (!state.overlay && state.activeLayer !== 'overall')) return;
   for (const image of stageEl.querySelectorAll('[data-stage-image]')) {
     const key = image.dataset.msOverlayTile ?? image.closest('[data-ms-tile]').dataset.msTile;
@@ -1848,41 +1834,15 @@ function selectAutoFeather(value) {
   }
 }
 
-async function renderFeatherChange(next) {
-  if (featherBeforeRender) return false;
-  const app = $('app');
-  featherBeforeRender = state.feathers;
-  clearTimeout(previewTimer);
-  app.inert = true;
+function renderFeatherChange(next) {
   state.feathers = next;
-  let completed = false;
-  try {
-    if (originalDisplay) {
-      updateOriginalFeatherMasks(stageInfo());
-      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    } else {
-      await render(true);
-    }
-    completed = true;
-    markSettingsDirty();
-  } catch (error) {
-    state.feathers = featherBeforeRender;
-    toast(errorText(error), 'error');
-  } finally {
-    featherBeforeRender = undefined;
-    if (originalDisplay) {
-      if (!completed) updateOriginalFeatherMasks(stageInfo());
-      const controls = stageEl.querySelector('.ms-card-slot.is-selected .ms-feather');
-      if (controls) controls.outerHTML = featherControls(state.selectedKey);
-    } else {
-      render();
-    }
-    app.inert = false;
-  }
-  return completed;
+  updateFeatherMasks(stageInfo());
+  const controls = stageEl.querySelector('.ms-card-slot.is-selected .ms-feather');
+  if (controls) controls.outerHTML = featherControls(state.selectedKey);
+  markSettingsDirty();
 }
 
-async function applyAutoFeather() {
+function applyAutoFeather() {
   const value = Number($('autoFeatherValue').querySelector('[aria-pressed="true"]')?.dataset.msValue);
   if (!state.source || ![0, 5].includes(value)) return;
   const order = stackKeys();
@@ -1900,7 +1860,8 @@ async function applyAutoFeather() {
     };
   }
   $('autoFeatherDialog').close();
-  if (await renderFeatherChange(next)) toast(`已应用 ${value}% 自动羽化`, 'success');
+  renderFeatherChange(next);
+  toast(`已应用 ${value}% 自动羽化`, 'success');
 }
 
 async function handleAction(action, target) {
@@ -1926,7 +1887,7 @@ async function handleAction(action, target) {
       $('autoFeatherDialog').showModal();
       break;
     case 'select-auto-feather': selectAutoFeather(target.dataset.msValue); break;
-    case 'apply-auto-feather': await applyAutoFeather(); break;
+    case 'apply-auto-feather': applyAutoFeather(); break;
     case 'auto-expand': toggleAutoExpand(); break;
     case 'open-cache': refreshCacheInfo(); $('cacheDialog').showModal(); break;
     case 'close-cache': $('cacheDialog').close(); break;
@@ -2056,7 +2017,7 @@ function nudgeFeather(key, side, delta) {
   if (delta > 0 && !featherSides(key)[side]) { toast('这一边下方没有可露出的图片，羽化不会有效果', 'info'); return; }
   const next = normalizeFeather(state.feathers[key]);
   next[side] = clamp(next[side] + delta, 0, MAX_FEATHER);
-  void renderFeatherChange({ ...state.feathers, [key]: next });
+  renderFeatherChange({ ...state.feathers, [key]: next });
 }
 stageEl.addEventListener('click', event => {
   const button = event.target.closest('[data-ms-feather]');
