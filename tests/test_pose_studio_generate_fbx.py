@@ -103,6 +103,18 @@ def test_route_returns_400_without_connection_and_uploads_nothing(monkeypatch):
     assert "ComfyUI 连接" in caught.value.detail
 
 
+def test_route_reports_missing_workflow_before_upload(monkeypatch):
+    monkeypatch.setattr(main_module, "default_comfyui_connection_id", lambda: "legacy:comfyui")
+    monkeypatch.setattr(main_module, "get_comfy_workflow", lambda _name: None)
+    monkeypatch.setattr(main_module, "get_comfyui_client", lambda: pytest.fail("工作流缺失时不应上传"))
+
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(main_module.pose_studio_generate_fbx(_Upload(_png_bytes())))
+
+    assert caught.value.status_code == 500
+    assert "导入 Sam3DBody.json（API 格式）" in caught.value.detail
+
+
 def test_route_passes_connection_id_to_generate(monkeypatch):
     """请求体里必须带 connection_id；工作流停用（enabled=false）也照常调用。"""
     captured: dict = {}

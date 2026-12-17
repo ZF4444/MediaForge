@@ -3408,6 +3408,17 @@ async def pose_studio_generate_fbx(file: UploadFile = File(...)):
     if not comfy_connection_id:
         raise HTTPException(status_code=400, detail="没有已启用的 ComfyUI 连接，请先在 API 设置中添加并启用")
 
+    workflow_json, image_node_id, export_node_id = await asyncio.to_thread(_sam3d_workflow_info)
+    if not workflow_json:
+        raise HTTPException(
+            status_code=500,
+            detail=f"未配置 Sam3D-Body 工作流（{SAM3D_WORKFLOW_JSON}），请在 ComfyUI 工作流设置中导入 Sam3DBody.json（API 格式）",
+        )
+    if not image_node_id:
+        raise HTTPException(status_code=500, detail=f"Sam3D-Body 工作流缺少图片加载节点：{workflow_json}")
+    if not export_node_id:
+        raise HTTPException(status_code=500, detail=f"Sam3D-Body 工作流缺少 FBX 导出节点：{workflow_json}")
+
     original_name = file.filename or "pose-model.png"
     stem = sanitize_export_filename(os.path.splitext(original_name)[0], "pose-model")
     ext = os.path.splitext(original_name)[1].lower()
@@ -3448,13 +3459,6 @@ async def pose_studio_generate_fbx(file: UploadFile = File(...)):
     if success_count <= 0:
         raise HTTPException(status_code=502, detail=f"上传图片到 ComfyUI 失败：{last_error or 'no available backend'}")
 
-    workflow_json, image_node_id, export_node_id = await asyncio.to_thread(_sam3d_workflow_info)
-    if not workflow_json:
-        raise HTTPException(status_code=500, detail=f"Sam3D-Body 工作流文件不存在：{SAM3D_WORKFLOW_JSON}")
-    if not image_node_id:
-        raise HTTPException(status_code=500, detail=f"Sam3D-Body 工作流缺少图片加载节点：{workflow_json}")
-    if not export_node_id:
-        raise HTTPException(status_code=500, detail=f"Sam3D-Body 工作流缺少 FBX 导出节点：{workflow_json}")
     exported_fbx_name = f"mediaforge_sam3d_{uuid.uuid4().hex}.fbx"
     request_payload = GenerateRequest(
         prompt="",
