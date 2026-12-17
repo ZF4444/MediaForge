@@ -1,6 +1,6 @@
 import { prepareExportBitmaps } from './export-bitmaps.js';
 import { featherMask } from './feather-mask.js';
-import { createStagePreview } from './stage-preview.js';
+import { createStagePreview, STAGE_PREVIEW_LONG_EDGE } from './stage-preview.js';
 import { createIcons, icons } from 'lucide';
 import '@tailwindcss/browser';
 import 'virtual:mediaforge-theme';
@@ -214,49 +214,22 @@ const memoryCardEl = $('memoryCard');
 const updateStagePreview = createStagePreview();
 const stageImages = [];
 let originalDisplay = localStorage.getItem('map-stitch-display-quality') === 'original';
-let previewTimer;
 let wheelFrame;
 
-function stageImageAttribute(key, layer, entry, rect) {
+function stageImageAttribute(key, layer, entry) {
   const identity = escapeHtml(JSON.stringify([layer, key, entry.url]));
   const attribute = `data-stage-image="${identity}"`;
-  if (originalDisplay) return `${attribute} src="${entry.url}"`;
-  const index = stageImages.push({ entry, rect }) - 1;
-  return `${attribute} data-preview-index="${index}"`;
-}
-
-function refreshStagePreviews(upgrade = false) {
-  const items = [];
-  let upgradeBudget = 32 * 1024 * 1024;
-  const viewportWidth = viewportEl.clientWidth;
-  const viewportHeight = viewportEl.clientHeight;
-  for (const image of stageEl.querySelectorAll('[data-preview-index]')) {
-    const item = stageImages[Number(image.dataset.previewIndex)];
-    const { rect } = item;
-    const x = state.pan.x + rect.left * state.zoom;
-    const y = state.pan.y + rect.top * state.zoom;
-    const width = rect.width * state.zoom;
-    const height = rect.height * state.zoom;
-    const visible = x + width > 0 && y + height > 0 && x < viewportWidth && y < viewportHeight;
-    const pixels = Math.max(width, height) * devicePixelRatio;
-    const target = pixels > 2048 ? 4096 : 2048;
-    const size = upgrade && visible && pixels > 1024 && target ** 2 <= upgradeBudget ? target : 1024;
-    if (size > 1024) upgradeBudget -= size ** 2;
-    items.push({ ...item, image, size });
+  if (originalDisplay || Math.max(entry.width, entry.height) <= STAGE_PREVIEW_LONG_EDGE) {
+    return `${attribute} src="${entry.url}"`;
   }
-  return updateStagePreview(items);
-}
-
-function scheduleStagePreviews() {
-  clearTimeout(previewTimer);
-  if (!originalDisplay) previewTimer = setTimeout(() => refreshStagePreviews(true), 150);
+  const index = stageImages.push(entry) - 1;
+  return `${attribute} data-preview-index="${index}"`;
 }
 
 function applyTransform() {
   stageEl.style.transform = `translate(${state.pan.x}px, ${state.pan.y}px) scale(${state.zoom})`;
   stageEl.style.setProperty('--ms-zoom', String(state.zoom));
   positionSelectedCard();
-  scheduleStagePreviews();
 }
 
 function positionSelectedCard() {
@@ -416,11 +389,11 @@ function replaceStageContent(html) {
   for (const next of template.content.querySelectorAll('[data-stage-image]')) {
     const image = previous.get(next.dataset.stageImage);
     if (!image) continue;
-    // Keep the loaded image visible while the new quality or feathered preview is prepared.
+    // Keep the loaded image visible while a replacement preview is prepared.
     delete image.dataset.previewRequest;
     delete image.dataset.previewIndex;
     for (const attribute of [...image.attributes]) {
-      if (attribute.name !== 'src' && attribute.name !== 'data-preview-shown') image.removeAttribute(attribute.name);
+      if (attribute.name !== 'src') image.removeAttribute(attribute.name);
     }
     for (const attribute of next.attributes) {
       if (image.getAttribute(attribute.name) !== attribute.value) image.setAttribute(attribute.name, attribute.value);
@@ -497,7 +470,7 @@ function render() {
     let image = '';
     // In 叠加显示 the images are drawn by the preview layer instead (see overlayHtml).
     if (entry && !state.overlay) {
-      const source = stageImageAttribute(key, state.activeLayer, entry, rect);
+      const source = stageImageAttribute(key, state.activeLayer, entry);
       image = `<img class="ms-tile-img" data-ms-layer-img="${state.activeLayer}" ${source} alt="" draggable="false">`;
     }
     let overlay = '';
@@ -520,7 +493,9 @@ function render() {
   if (cards.length) parts.push(`<div class="ms-cards">${cards.join('')}</div>`);
   replaceStageContent(parts.join(''));
   updateFeatherMasks(info);
-  refreshStagePreviews(true);
+  updateStagePreview(Array.from(stageEl.querySelectorAll('[data-preview-index]'), image => ({
+    image, entry: stageImages[Number(image.dataset.previewIndex)],
+  })));
   if (stageEl.querySelector('[data-lucide]')) refreshIcons(stageEl);
   updateStats();
   applyTransform();
@@ -541,7 +516,7 @@ function overlayHtml(info) {
       const item = imageFor(key, layer);
       if (!item || state.hiddenTiles[key]) return '';
       const rect = tileRect(tile, info);
-      const source = stageImageAttribute(key, layer, item, rect);
+      const source = stageImageAttribute(key, layer, item);
       return `<img class="ms-overlay-tile" data-ms-overlay-tile="${escapeHtml(key)}" ${source} alt="" draggable="false" style="left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:${rect.height}px">`;
     }).join('');
     return `<div class="ms-overlay-layer" data-ms-overlay-layer="${layer}">${items}</div>`;
@@ -609,6 +584,7 @@ function fitView() {
 
 function zoomAt(factor, cx, cy) {
   const next = clamp(state.zoom * factor, MIN_ZOOM, MAX_ZOOM);
+  if (next === state.zoom) return;
   const ratio = next / state.zoom;
   state.pan = { x: cx - (cx - state.pan.x) * ratio, y: cy - (cy - state.pan.y) * ratio };
   state.zoom = next;

@@ -62,7 +62,7 @@ describe('map layers', () => {
     // One container per layer, bottom to top; each holds that layer of every tile.
     expect(body).toMatch(/const layers = LAYERS\.map\(layer => \{\s*const items = tiles\.map/);
     expect(body).toContain('state.hiddenTiles[key]');
-    expect(body).toContain('stageImageAttribute(key, layer, item, rect)');
+    expect(body).toContain('stageImageAttribute(key, layer, item)');
     expect(main).toContain('const parts = state.overlay ? [overlayHtml(info)] : [];');
     // Tiles draw no image of their own while the preview is shown.
     expect(main).toContain('if (entry && !state.overlay) {');
@@ -223,9 +223,14 @@ describe('feather clicks stay responsive', () => {
     expect(fn('updateFeatherMasks')).toContain('image.style.maskImage = mask');
     expect(fn('renderFeatherChange')).toContain('updateFeatherMasks(stageInfo())');
     expect(fn('render')).toContain('updateFeatherMasks(info)');
-    expect(fn('renderFeatherChange')).not.toMatch(/\b(?:render|refreshStagePreviews)\(/);
+    expect(fn('renderFeatherChange')).not.toMatch(/\b(?:render|updateStagePreview)\(/);
     expect(src('map-stitch/stage-preview.js')).not.toContain('feather');
     expect(src('pages/map-stitch/page.css')).toContain('mask-composite:intersect');
+  });
+
+  it('does not regenerate stage previews on viewport changes', () => {
+    expect(fn('applyTransform')).not.toMatch(/\b(?:render|updateStagePreview|setTimeout)\(/);
+    expect(fn('render')).toContain('updateStagePreview(');
   });
 
   it('only rewrite the small settings record for changes that touch no image', () => {

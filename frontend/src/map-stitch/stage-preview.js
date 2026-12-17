@@ -1,5 +1,7 @@
 import { canvasToBlob, createCanvas } from './compose.js';
 
+export const STAGE_PREVIEW_LONG_EDGE = 2048;
+
 /** Keep display-only bitmap work serial and release previews when they leave the display set. */
 export function createStagePreview() {
   const cache = new Map();
@@ -8,12 +10,13 @@ export function createStagePreview() {
 
   async function drain() {
     while (pending.length) {
-      const { image, entry, rect, size, key } = pending.shift();
+      const { image, entry } = pending.shift();
+      const key = entry.url;
       let cached = cache.get(key);
       if (!cached) {
-        const scale = Math.min(1, size / Math.max(rect.width, rect.height));
-        const width = Math.max(1, Math.round(rect.width * scale));
-        const height = Math.max(1, Math.round(rect.height * scale));
+        const scale = Math.min(1, STAGE_PREVIEW_LONG_EDGE / Math.max(entry.width, entry.height));
+        const width = Math.max(1, Math.round(entry.width * scale));
+        const height = Math.max(1, Math.round(entry.height * scale));
         let bitmap;
         let canvas;
         try {
@@ -32,7 +35,6 @@ export function createStagePreview() {
       }
       if (image.isConnected && image.dataset.previewRequest === key && cached) {
         if (image.getAttribute('src') !== cached.url) image.src = cached.url;
-        image.dataset.previewShown = key;
       }
       prune();
     }
@@ -51,21 +53,14 @@ export function createStagePreview() {
   return function update(items) {
     wanted = new Set();
     pending = [];
-    for (const item of items) {
-      const { image, entry, rect, size } = item;
-      const key = JSON.stringify([entry.url, rect.width, rect.height, size]);
-      // Keep the current image available while its replacement is generated.
-      if (image.dataset.previewShown) wanted.add(image.dataset.previewShown);
+    for (const { image, entry } of items) {
+      const key = entry.url;
       wanted.add(key);
       image.dataset.previewRequest = key;
-      pending.push({ ...item, key });
-    }
-    for (const item of pending) {
-      const cached = cache.get(item.key);
+      const cached = cache.get(key);
       if (cached) {
-        item.image.src = cached.url;
-        item.image.dataset.previewShown = item.key;
-      }
+        if (image.getAttribute('src') !== cached.url) image.src = cached.url;
+      } else pending.push({ image, entry });
     }
     prune();
     running ??= Promise.resolve().then(drain);
