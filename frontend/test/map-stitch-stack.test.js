@@ -57,11 +57,12 @@ describe('stacking order', () => {
 describe('stacking order in the page', () => {
   it('is the one source for the canvas, every export, the 叠加显示 preview and the template', () => {
     expect(fn('stackKeys')).toContain('normalizeStackOrder(state.stackOrder, keys)');
-    for (const name of ['stitchedCanvas', 'exportLayersZip', 'exportPsd']) expect(fn(name)).toContain('stackedTiles(');
+    expect(fn('exportTiles')).toContain('stackedTiles(layer)');
+    for (const name of ['exportPng', 'exportLayersZip', 'exportPsd']) expect(fn(name)).toContain('exportTiles(');
     expect(fn('overlayHtml')).toContain('stackedTiles()');
     expect(main).toContain('templateLayers(tile, key, allTiles(), hasOverall, info, stackKeys())');
     // No export or the canvas walks the tiles in creation order any more.
-    for (const name of ['stitchedCanvas', 'exportLayersZip', 'exportPsd']) expect(fn(name)).not.toMatch(/Object\.entries\(allTiles\(\)\)\)\s*\{|of Object\.entries\(allTiles\(\)\)/);
+    for (const name of ['exportTiles', 'exportPng', 'exportLayersZip', 'exportPsd']) expect(fn(name)).not.toMatch(/Object\.entries\(allTiles\(\)\)\)\s*\{|of Object\.entries\(allTiles\(\)\)/);
     expect(main).toContain('const entries = stackedTiles();');
   });
 
@@ -158,6 +159,7 @@ describe('feathering needs something underneath', () => {
   it('applies the centre image feather everywhere the other tiles do', () => {
     expect(main).not.toMatch(/CENTER_KEY \? normalizeFeather\(\)/);
     expect(main).not.toMatch(/key !== CENTER_KEY && hasFeather/);
-    expect(main).toContain("const feather = layer !== 'overall' ? normalizeFeather() : featherFor(key);");
+    expect(fn('exportTiles')).toContain('feather: featherFor(key)');
+    expect(fn('exportPsd')).toContain("exportTiles(layer, bounds)");
   });
 });

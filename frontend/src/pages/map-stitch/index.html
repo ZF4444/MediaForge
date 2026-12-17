@@ -166,6 +166,26 @@
         </form>
     </dialog>
 
+    <dialog id="exportProgress" class="ms-dialog ms-export-dialog" aria-labelledby="exportProgressTitle">
+        <div class="ms-dialog-body">
+            <header class="ms-export-header">
+                <div class="ms-export-icon" aria-hidden="true"><i data-lucide="download" class="w-5 h-5"></i></div>
+                <div class="ms-export-file">
+                    <h2 id="exportProgressTitle" class="ms-dialog-title">正在导出</h2>
+                    <p id="exportProgressName" class="ms-note"></p>
+                </div>
+            </header>
+            <div class="ms-export-meter">
+                <div class="ms-field-head">
+                    <span id="exportProgressPhase" class="ms-note" role="status"></span>
+                    <span id="exportProgressPercent" aria-hidden="true">0%</span>
+                </div>
+                <progress id="exportProgressBar" max="100" value="0" aria-label="导出进度"></progress>
+            </div>
+            <div class="ms-dialog-actions"><button type="button" class="ms-btn" data-ms-action="cancel-export">取消导出</button></div>
+        </div>
+    </dialog>
+
     <!-- 使用说明 -->
     <dialog id="helpDialog" class="ms-dialog ms-dialog-help" aria-labelledby="helpTitle">
         <form method="dialog" class="ms-dialog-body">

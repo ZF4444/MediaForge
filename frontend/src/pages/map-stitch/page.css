@@ -359,6 +359,31 @@
         }
 
         /* ---------------------------------------------------------------- 自定义生成与布局编辑器（按原站） */
+        .ms-export-dialog { width:min(480px, calc(100vw - 32px)); }
+        .ms-export-dialog .ms-dialog-body { gap:20px; padding:24px; }
+        .ms-export-header { display:flex; align-items:center; gap:12px; }
+        .ms-export-icon {
+            display:grid; place-items:center; flex:none; width:42px; height:42px;
+            border-radius:12px; background:var(--soft); color:var(--ms-ink);
+        }
+        .ms-export-file { flex:1; min-width:0; }
+        .ms-export-file .ms-dialog-title { font-size:18px; }
+        #exportProgressName { margin-top:3px; overflow-wrap:anywhere; font-size:12px; font-weight:500; }
+        .ms-export-meter {
+            display:grid; gap:10px; padding:14px; border-radius:12px;
+            background:var(--soft);
+        }
+        #exportProgressPhase { font-size:12px; }
+        #exportProgressPercent { color:var(--ms-ink); font-size:15px; font-weight:800; font-variant-numeric:tabular-nums; }
+        #exportProgressBar {
+            appearance:none; display:block; width:100%; height:8px; padding:0;
+            border:0; border-radius:999px; overflow:hidden; background:var(--line);
+            accent-color:var(--accent);
+        }
+        #exportProgressBar::-webkit-progress-bar { background:var(--line); border-radius:999px; }
+        #exportProgressBar::-webkit-progress-value { background:var(--accent); border-radius:999px; }
+        #exportProgressBar::-moz-progress-bar { background:var(--accent); border-radius:999px; }
+
         .ms-dialog-help { width:min(760px, calc(100vw - 32px)); }
         .ms-dialog-help .ms-dialog-body { gap:16px; padding:clamp(20px, 4vw, 32px); }
         .ms-dialog-help .ms-dialog-title { font-size:24px; }

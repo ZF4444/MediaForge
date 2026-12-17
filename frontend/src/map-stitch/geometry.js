@@ -285,7 +285,6 @@ export function applyFeatherToPixels(data, width, height, feather) {
   return data;
 }
 
-export const MAX_EXPORT_PIXELS = 128 * 1024 * 1024;
 export const MAX_PSD_SIDE = 30000;
 export const MAX_SOURCE_PIXELS = 64 * 1024 * 1024;
 export const MAX_SOURCE_BYTES = 64 * 1024 * 1024;

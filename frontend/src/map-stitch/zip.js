@@ -17,9 +17,9 @@ function table() {
   return crcTable;
 }
 
-export function crc32(bytes) {
+export function crc32(bytes, previous = 0) {
   const t = table();
-  let c = 0xffffffff;
+  let c = previous ^ 0xffffffff;
   for (let i = 0; i < bytes.length; i++) c = t[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
   return (c ^ 0xffffffff) >>> 0;
 }
@@ -112,4 +112,49 @@ export async function readZip(blob) {
 
 export function bytesToText(bytes) {
   return decoder.decode(bytes);
+}
+
+/** Stream STORE entries using data descriptors. Project ZIPs retain their existing writer. */
+export async function* streamZip(entries) {
+  const central = [];
+  let offset = 0;
+  const flags = 0x0808; // UTF-8 and data descriptor
+  const limit = 0xffffffff;
+  for (const entry of entries) {
+    const name = encoder.encode(entry.name);
+    const start = offset;
+    const header = new Uint8Array([
+      ...u32(0x04034b50), ...u16(20), ...u16(flags), ...u16(0), ...u16(0), ...u16(0x21),
+      ...u32(0), ...u32(0), ...u32(0), ...u16(name.length), ...u16(0), ...name,
+    ]);
+    yield header;
+    offset += header.length;
+    let size = 0;
+    let crc = 0;
+    for await (const data of entry.chunks) {
+      if (offset + data.length >= limit) throw new Error('图层 ZIP 超出 4 GiB 格式上限，请分别导出各层 PNG');
+      crc = crc32(data, crc);
+      size += data.length;
+      offset += data.length;
+      yield data;
+    }
+    yield new Uint8Array([...u32(0x08074b50), ...u32(crc), ...u32(size), ...u32(size)]);
+    offset += 16;
+    central.push({ name, crc, size, start });
+  }
+  const centralStart = offset;
+  for (const { name, crc, size, start } of central) {
+    const header = new Uint8Array([
+      ...u32(0x02014b50), ...u16(20), ...u16(20), ...u16(flags), ...u16(0), ...u16(0), ...u16(0x21),
+      ...u32(crc), ...u32(size), ...u32(size), ...u16(name.length),
+      ...u16(0), ...u16(0), ...u16(0), ...u16(0), ...u32(0), ...u32(start), ...name,
+    ]);
+    yield header;
+    offset += header.length;
+  }
+  if (offset + 22 >= limit) throw new Error('图层 ZIP 超出 4 GiB 格式上限，请分别导出各层 PNG');
+  yield new Uint8Array([
+    ...u32(0x06054b50), ...u16(0), ...u16(0), ...u16(central.length), ...u16(central.length),
+    ...u32(offset - centralStart), ...u32(centralStart), ...u16(0),
+  ]);
 }

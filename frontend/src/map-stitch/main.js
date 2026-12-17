@@ -1,3 +1,4 @@
+import { prepareExportBitmaps } from './export-bitmaps.js';
 import { featherMask } from './feather-mask.js';
 import { createStagePreview } from './stage-preview.js';
 import { createIcons, icons } from 'lucide';
@@ -7,14 +8,16 @@ import '../styles/fonts.css';
 import '../pages/map-stitch/page.css';
 import { confirmDialog, showToast } from '../components/wf-feedback.js';
 import {
-  CENTER_KEY, CENTER_TILE, FEATHER_STEP, MAX_FEATHER, MAX_EXPORT_PIXELS, MAX_SOURCE_BYTES, MAX_SOURCE_PIXELS,
+  CENTER_KEY, CENTER_TILE, FEATHER_STEP, MAX_FEATHER, MAX_SOURCE_BYTES, MAX_SOURCE_PIXELS,
   boundsOf, canMoveInStack, expansionTilesFrom, featherSidesWithBackdrop, isOutwardExpansionTile, keyOf, labelForTile, moveInStack, normalizeFeather, normalizeStackOrder, hasFeather, rankExpansionTiles, templateLayers, tileRect, toneForTile,
 } from './geometry.js';
 import {
-  baseName, canvasToBlob, createCanvas, downloadBlob, featheredCanvas, loadImage, releaseImage, renderTemplate, safeName, shrinkReference, styleReferenceBlob,
+  baseName, canvasToBlob, createCanvas, downloadBlob, loadImage, releaseImage, renderTemplate, safeName, shrinkReference, styleReferenceBlob,
 } from './compose.js';
-import { layeredPsdBlob } from './psd.js';
-import { createZip } from './zip.js';
+import { psdChunks } from './psd.js';
+import { streamZip } from './zip.js';
+import { pngChunks } from './export-png.js';
+import { batchExportChunks, openExportFile } from './export-file.js';
 import { cache, lightSettings, mergeLightSettings, packProject, unpackProject } from './project.js';
 import {
   CUSTOM_LAYER_COUNT, DEFAULT_LAYER_PROMPTS, DERIVED_LAYERS, LAYERING_PRESETS, LAYERS, LAYER_LABELS, LAYER_SHORT, PRESET_HINTS, PRESET_LAYERS, layerGenerationPlan, layerGenerationPrompt, layeringPlan, loadPromptSettings, savePromptSettings,
@@ -1066,100 +1069,111 @@ function stopGeneration() {
 }
 
 // ---------------------------------------------------------------- export
-function exportBounds(layer) {
-  const tiles = Object.entries(allTiles()).filter(([key]) => imageFor(key, layer)).map(([, tile]) => tile);
+const projectName = () => baseName(state.source?.name);
+let exportController;
+
+function exportBounds(layer = null) {
+  const tiles = Object.entries(allTiles())
+    .filter(([key]) => layer ? imageFor(key, layer) : LAYERS.some(item => imageFor(key, item)))
+    .map(([, tile]) => tile);
   return boundsOf(tiles, state.source.width, state.source.height);
 }
 
-async function stitchedCanvas(layer) {
-  const bounds = exportBounds(layer);
-  if (!bounds) return null;
-  if (bounds.width * bounds.height > MAX_EXPORT_PIXELS) throw new Error('导出范围超过 1.28 亿像素，请减少地图范围');
-  const canvas = createCanvas(bounds.width, bounds.height);
-  const ctx = canvas.getContext('2d');
-  ctx.imageSmoothingEnabled = false;
-  for (const [key, tile] of stackedTiles(layer)) {
-    const entry = imageFor(key, layer);
-    const left = Math.round((tile.x - bounds.minX) * bounds.unitW);
-    const top = Math.round((tile.y - bounds.minY) * bounds.unitH);
-    const w = Math.max(1, Math.round(tile.w * bounds.unitW));
-    const h = Math.max(1, Math.round(tile.h * bounds.unitH));
-    const feather = featherFor(key);
-    ctx.drawImage(hasFeather(feather) ? featheredCanvas(entry.image, w, h, feather) : entry.image, left, top, w, h);
-  }
-  return canvas;
+function exportTiles(layer, bounds) {
+  return stackedTiles(layer).map(([key, tile]) => ({
+    name: `${layer}_${key === CENTER_KEY ? 'source' : key}`,
+    image: imageFor(key, layer).image,
+    left: Math.round((tile.x - bounds.minX) * bounds.unitW),
+    top: Math.round((tile.y - bounds.minY) * bounds.unitH),
+    width: Math.max(1, Math.round(tile.w * bounds.unitW)),
+    height: Math.max(1, Math.round(tile.h * bounds.unitH)),
+    feather: featherFor(key),
+  }));
 }
 
-const projectName = () => baseName(state.source?.name);
+function updateExportProgress(value, phase) {
+  const bar = $('exportProgressBar');
+  if (bar.value !== value) {
+    bar.value = value;
+    $('exportProgressPercent').textContent = `${value}%`;
+  }
+  const label = $('exportProgressPhase');
+  if (label.textContent !== phase) label.textContent = phase;
+}
+
+async function writeExport(filename, mime, tiles, chunks) {
+  if (exportController) return;
+  const controller = new AbortController();
+  exportController = controller;
+  const dialog = $('exportProgress');
+  const bitmaps = new Map();
+  let output;
+  try {
+    output = await openExportFile(filename, mime);
+    $('exportProgressName').textContent = filename;
+    updateExportProgress(0, '正在准备');
+    dialog.showModal();
+    await prepareExportBitmaps(tiles, controller.signal, bitmaps);
+    controller.signal.throwIfAborted();
+    const report = (fraction, phase) => updateExportProgress(Math.floor(fraction * 99), phase);
+    for await (const chunk of batchExportChunks(chunks(controller.signal, report), controller.signal)) {
+      controller.signal.throwIfAborted();
+      await output.write(chunk);
+    }
+    controller.signal.throwIfAborted();
+    updateExportProgress(99, '正在完成文件');
+    await output.close();
+    updateExportProgress(100, '导出完成');
+    toast('导出完成', 'success');
+  } catch (error) {
+    if (output) await Promise.resolve().then(() => output.abort()).catch(() => {});
+    if (error.name !== 'AbortError') toast(errorText(error), 'error');
+  } finally {
+    for (const bitmap of bitmaps.values()) bitmap.close();
+    if (dialog.open) dialog.close();
+    exportController = undefined;
+  }
+}
 
 async function exportPng() {
-  try {
-    const canvas = await stitchedCanvas(state.activeLayer);
-    if (!canvas) { toast(`${LAYER_LABELS[state.activeLayer]}还没有可导出的图片`, 'error'); return; }
-    downloadBlob(await canvasToBlob(canvas), `${projectName()}_${state.activeLayer}.png`);
-    toast('PNG 已导出', 'success');
-  } catch (error) { toast(errorText(error), 'error'); }
+  if (!state.source) return;
+  const layer = state.activeLayer;
+  const bounds = exportBounds(layer);
+  if (!bounds) { toast(`${LAYER_LABELS[layer]}还没有可导出的图片`, 'error'); return; }
+  const tiles = exportTiles(layer, bounds);
+  await writeExport(`${projectName()}_${layer}.png`, 'image/png', tiles,
+    (signal, report) => pngChunks(bounds.width, bounds.height, tiles, signal, fraction => report(fraction, '正在合成并编码 PNG')));
 }
 
 async function exportLayersZip() {
-  try {
-    // Every layer uses the same canvas extent so the files stack exactly.
-    const everyTile = Object.entries(allTiles()).filter(([key]) => LAYERS.some(layer => imageFor(key, layer))).map(([, tile]) => tile);
-    const common = boundsOf(everyTile, state.source.width, state.source.height);
-    if (common.width * common.height > MAX_EXPORT_PIXELS) throw new Error('导出范围超过 1.28 亿像素，请减少地图范围');
-    const entries = [];
-    for (const layer of LAYERS) {
-      if (!Object.keys(allTiles()).some(key => imageFor(key, layer))) continue;
-      const canvas = createCanvas(common.width, common.height);
-      const ctx = canvas.getContext('2d');
-      ctx.imageSmoothingEnabled = false;
-      for (const [key, tile] of stackedTiles(layer)) {
-        const entry = imageFor(key, layer);
-        const w = Math.max(1, Math.round(tile.w * common.unitW));
-        const h = Math.max(1, Math.round(tile.h * common.unitH));
-        const feather = featherFor(key);
-        ctx.drawImage(hasFeather(feather) ? featheredCanvas(entry.image, w, h, feather) : entry.image,
-          Math.round((tile.x - common.minX) * common.unitW), Math.round((tile.y - common.minY) * common.unitH), w, h);
-      }
-      entries.push({ name: `${projectName()}_${layer}.png`, data: await canvasToBlob(canvas) });
-    }
-    if (!entries.length) { toast('没有可导出的图层', 'error'); return; }
-    downloadBlob(await createZip(entries), `${projectName()}_layers.zip`);
-    toast(`已导出 ${entries.length} 个图层`, 'success');
-  } catch (error) { toast(errorText(error), 'error'); }
+  if (!state.source) return;
+  const bounds = exportBounds();
+  if (!bounds) { toast('没有可导出的图层', 'error'); return; }
+  const name = projectName();
+  const layers = LAYERS.map(layer => ({ layer, tiles: exportTiles(layer, bounds) })).filter(item => item.tiles.length);
+  await writeExport(`${name}_layers.zip`, 'application/zip', layers.flatMap(item => item.tiles), (signal, report) => streamZip(layers.map(({ layer, tiles }, index) => ({
+    name: `${name}_${layer}.png`,
+    chunks: pngChunks(bounds.width, bounds.height, tiles, signal, fraction =>
+      report((index + fraction) / layers.length, `正在合成第 ${index + 1}/${layers.length} 层 · ${LAYER_LABELS[layer]}`)),
+  }))));
 }
 
 async function exportPsd() {
-  try {
-    const everyTile = Object.entries(allTiles()).filter(([key]) => LAYERS.some(layer => imageFor(key, layer))).map(([, tile]) => tile);
-    const bounds = boundsOf(everyTile, state.source.width, state.source.height);
-    if (!bounds) { toast('没有可导出的图片', 'error'); return; }
-    if (bounds.width * bounds.height > MAX_EXPORT_PIXELS) throw new Error('导出范围超过 1.28 亿像素，请减少地图范围');
-    const layers = [];
-    // PSD lists the bottom layer first: 整体 → 地表 → 蒙版 → 其他层1 → 其他层2.
-    for (const layer of LAYERS) {
-      for (const [key, tile] of stackedTiles(layer)) {
-        const entry = imageFor(key, layer);
-        const w = Math.max(1, Math.round(tile.w * bounds.unitW));
-        const h = Math.max(1, Math.round(tile.h * bounds.unitH));
-        const feather = layer !== 'overall' ? normalizeFeather() : featherFor(key);
-        const canvas = featheredCanvas(entry.image, w, h, feather);
-        layers.push({
-          name: `${layer}_${key === CENTER_KEY ? 'source' : key}`,
-          hidden: layer !== state.activeLayer,
-          left: Math.round((tile.x - bounds.minX) * bounds.unitW),
-          top: Math.round((tile.y - bounds.minY) * bounds.unitH),
-          imageData: canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height),
-        });
-      }
-    }
-    const composite = await stitchedCanvas(state.activeLayer === 'overall' || exportBounds(state.activeLayer) ? state.activeLayer : 'overall');
-    const merged = createCanvas(bounds.width, bounds.height);
-    if (composite) merged.getContext('2d').drawImage(composite, 0, 0);
-    downloadBlob(layeredPsdBlob(bounds.width, bounds.height, merged.getContext('2d').getImageData(0, 0, bounds.width, bounds.height), layers), `${projectName()}.psd`);
-    toast('PSD 已导出', 'success');
-  } catch (error) { toast(errorText(error), 'error'); }
+  if (!state.source) return;
+  const bounds = exportBounds();
+  if (!bounds) { toast('没有可导出的图片', 'error'); return; }
+  const active = exportBounds(state.activeLayer) ? state.activeLayer : 'overall';
+  const layers = LAYERS.flatMap(layer => exportTiles(layer, bounds)
+    .map(tile => ({ ...tile, hidden: layer !== active })));
+  const composite = exportTiles(active, bounds);
+  await writeExport(`${projectName()}.psd`, 'image/vnd.adobe.photoshop', [...layers, ...composite],
+    (signal, report) => psdChunks(bounds.width, bounds.height, composite, layers, signal, report));
 }
+
+$('exportProgress').addEventListener('cancel', event => {
+  event.preventDefault();
+  exportController?.abort();
+});
 
 // ---------------------------------------------------------------- project persistence
 /** The view/settings fields in the shape project.js stores them. */
@@ -2021,6 +2035,7 @@ async function handleAction(action, target) {
       } finally { runtime.auto = { running: false, stop: false }; updateTaskInfo(); }
       toast(failed ? `完成，${failed} 个图块失败` : '分层已全部生成', failed ? 'error' : 'success'); break;
     }
+    case 'cancel-export': exportController?.abort(); break;
     case 'export-png': await exportPng(); break;
     case 'export-layers': await exportLayersZip(); break;
     case 'export-psd': await exportPsd(); break;
