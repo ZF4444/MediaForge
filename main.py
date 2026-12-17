@@ -212,7 +212,12 @@ from app.services.storage import (
     verify_storage_startup,
     check_storage_quota,
 )
-from app.services.business_metadata import archive_ai_task, initialize_business_metadata, get_comfy_workflow
+from app.services.business_metadata import (
+    archive_ai_task,
+    find_sam3d_workflows,
+    get_comfy_workflow,
+    initialize_business_metadata,
+)
 from app.services.canvas_agent.skills import register_builtin_skills
 from app.services.connection_secrets import initialize_connection_secrets, get_connection_secret, set_connection_secret
 from app.core.database import (
@@ -3367,8 +3372,18 @@ SAM3D_WORKFLOW_JSON = "custom/Sam3DBody.json"
 
 def _sam3d_workflow_info() -> Tuple[Optional[str], Optional[str], Optional[str]]:
     stored = get_comfy_workflow(SAM3D_WORKFLOW_JSON)
+    workflow_name = SAM3D_WORKFLOW_JSON
     if not stored:
-        return None, None, None
+        matches = find_sam3d_workflows()
+        if not matches:
+            return None, None, None
+        if len(matches) > 1:
+            raise HTTPException(
+                status_code=409,
+                detail=f"找到多个 Sam3D-Body 工作流，请将要用于姿势编辑的工作流以 {SAM3D_WORKFLOW_JSON.rsplit('/', 1)[-1]} 导入",
+            )
+        stored = matches[0]
+        workflow_name = stored["name"]
     try:
         workflow = stored.get("workflow") or {}
         image_node_id = None
@@ -3382,13 +3397,13 @@ def _sam3d_workflow_info() -> Tuple[Optional[str], Optional[str], Optional[str]]
                 image_node_id = str(node_id)
             if class_type == "SAM3DBodyExportFBX" and export_node_id is None:
                 export_node_id = str(node_id)
-        return SAM3D_WORKFLOW_JSON, image_node_id, export_node_id
+        return workflow_name, image_node_id, export_node_id
     except Exception:
         logger.exception(
             "Pose Studio Sam3D workflow node lookup failed",
             extra={"event": "sam3d_workflow_node_lookup_failed", "provider": "comfyui"},
         )
-    return SAM3D_WORKFLOW_JSON, None, None
+    return workflow_name, None, None
 
 
 @app.post("/api/pose-studio/generate-fbx")

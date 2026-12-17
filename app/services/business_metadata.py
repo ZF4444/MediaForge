@@ -619,6 +619,18 @@ def get_comfy_workflow(name: str) -> dict[str, Any] | None:
     return {"name": row["name"], "workflow": row["workflow_json"], "config": config}
 
 
+def find_sam3d_workflows() -> list[dict[str, Any]]:
+    """Find up to two compatible workflows so Pose Studio can detect ambiguity."""
+    with metadata_connection() as conn, conn.cursor() as cur:
+        cur.execute(
+            """SELECT name, workflow_json AS workflow FROM comfy_workflows
+            WHERE workflow_json @? 'strict $.* ? (@.class_type == "LoadImage" && exists(@.inputs.image))'
+              AND workflow_json @? 'strict $.* ? (@.class_type == "SAM3DBodyExportFBX")'
+            ORDER BY name LIMIT 2"""
+        )
+        return cur.fetchall()
+
+
 def save_comfy_workflow_config(name: str, config: dict[str, Any]) -> dict[str, Any] | None:
     from app.core.utils import now_ms
 

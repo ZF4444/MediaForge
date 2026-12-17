@@ -103,20 +103,27 @@ def test_route_returns_400_without_connection_and_uploads_nothing(monkeypatch):
     assert "ComfyUI 连接" in caught.value.detail
 
 
-def test_route_reports_missing_workflow_before_upload(monkeypatch):
+@pytest.mark.parametrize(
+    ("matches", "status", "message"),
+    [
+        ([], 500, "导入 Sam3DBody.json（API 格式）"),
+        ([{"name": "first.json"}, {"name": "second.json"}], 409, "找到多个 Sam3D-Body 工作流"),
+    ],
+)
+def test_route_reports_workflow_lookup_error_before_upload(monkeypatch, matches, status, message):
     monkeypatch.setattr(main_module, "default_comfyui_connection_id", lambda: "legacy:comfyui")
     monkeypatch.setattr(main_module, "get_comfy_workflow", lambda _name: None)
-    monkeypatch.setattr(main_module, "get_comfyui_client", lambda: pytest.fail("工作流缺失时不应上传"))
+    monkeypatch.setattr(main_module, "find_sam3d_workflows", lambda: matches)
+    monkeypatch.setattr(main_module, "get_comfyui_client", lambda: pytest.fail("工作流未确定时不应上传"))
 
     with pytest.raises(HTTPException) as caught:
         asyncio.run(main_module.pose_studio_generate_fbx(_Upload(_png_bytes())))
 
-    assert caught.value.status_code == 500
-    assert "导入 Sam3DBody.json（API 格式）" in caught.value.detail
+    assert caught.value.status_code == status
+    assert message in caught.value.detail
 
 
-def test_route_passes_connection_id_to_generate(monkeypatch):
-    """请求体里必须带 connection_id；工作流停用（enabled=false）也照常调用。"""
+def test_route_passes_connection_id_and_renamed_workflow_to_generate(monkeypatch):
     captured: dict = {}
 
     class _Response:
@@ -142,10 +149,19 @@ def test_route_passes_connection_id_to_generate(monkeypatch):
     monkeypatch.setattr(main_module, "get_comfyui_client", lambda: object())
     monkeypatch.setattr(main_module, "default_comfyui_connection_id", lambda: "legacy:comfyui")
     monkeypatch.setattr(main_module, "comfyui_endpoints", lambda: ["http://192.168.50.35:8188"])
+    monkeypatch.setattr(main_module, "get_comfy_workflow", lambda _name: None)
     monkeypatch.setattr(
         main_module,
-        "_sam3d_workflow_info",
-        lambda: ("custom/Sam3DBody.json", "1", "9"),
+        "find_sam3d_workflows",
+        lambda: [
+            {
+                "name": "custom/生产姿势工作流.json",
+                "workflow": {
+                    "1": {"class_type": "LoadImage", "inputs": {"image": "original.png"}},
+                    "9": {"class_type": "SAM3DBodyExportFBX", "inputs": {}},
+                },
+            }
+        ],
     )
     monkeypatch.setattr(main_module, "generate", fake_generate)
 
@@ -156,8 +172,9 @@ def test_route_passes_connection_id_to_generate(monkeypatch):
     assert caught.value.status_code == 502
     request = captured["request"]
     assert request.connection_id == "legacy:comfyui"
-    assert request.workflow_json == "custom/Sam3DBody.json"
+    assert request.workflow_json == "custom/生产姿势工作流.json"
     assert request.params["1"] == {"image": "pose_uploaded.png"}
+    assert request.params["9"]["output_filename"].endswith(".fbx")
 
 
 def test_generate_accepts_connection_id_for_a_disabled_workflow(monkeypatch):
